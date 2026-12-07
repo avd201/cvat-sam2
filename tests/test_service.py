@@ -90,3 +90,18 @@ def test_model_loaded_once_and_embedding_reused(client):
 )
 def test_bad_requests_are_400(client, body):
     assert client.post("/v1/interact", json=body).status_code == 400
+
+
+def test_text_and_visual_prompts_are_independent(client, monkeypatch):
+    backend = app.state.backend
+    monkeypatch.setattr(backend, "supports_text", True)
+
+    def no_matches(get_image, prompt):
+        assert get_image().shape == (80, 120, 3)
+        assert prompt == "bicycle"
+        return []
+
+    monkeypatch.setattr(backend, "interact_text", no_matches)
+    body = {"image": png_b64(), "text_prompt": "bicycle"}
+    assert client.post("/v1/interact", json=body).json() == {"shapes": [], "score": 0.0}
+    assert client.post("/v1/interact", json={**body, "pos_points": [[1, 2]]}).status_code == 400

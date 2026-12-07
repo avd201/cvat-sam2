@@ -1,5 +1,10 @@
 # SAM 2 propagation plugin for CVAT Community (v2.78.0)
 
+## Segment with a text prompt
+
+With SAM 3.1 deployed, open the job at the frame you want to annotate and select **Menu → Segment with text…**. Enter a short description such as `red bicycle`, choose a CVAT label of type Mask or Any, and click **Find masks**. **Add masks** creates one mask shape for each match on the current frame. Use Ctrl+S to save, then select any mask to propagate it like a mask drawn with point prompts.
+
+
 ## Retained-frame integrity fix (2026-11-13)
 
 Build `2026-11-13.1-retained-interpolation` preserves earlier geometry when deleting a polygon track's

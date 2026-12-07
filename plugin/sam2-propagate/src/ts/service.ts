@@ -129,3 +129,33 @@ export async function runPropagationMulti(
     }
     return byObject;
 }
+
+const TEXT_PROMPT_PATH = '/sam2/v1/interact-job';
+
+export interface TextPromptMatch {
+    type: 'mask';
+    points: number[];
+    score: number;
+}
+
+export async function promptCapabilities(signal: AbortSignal): Promise<boolean> {
+    const response = await fetch(TEXT_PROMPT_PATH, { credentials: 'same-origin', signal });
+    if (!response.ok) throw new ServiceError(errorText(response.status, await response.text()));
+    return (await response.json()).text_prompts === true;
+}
+
+export async function runTextPrompt(
+    body: { job_id: number; frame: number; org: string; text_prompt: string },
+    signal: AbortSignal,
+): Promise<TextPromptMatch[]> {
+    const response = await fetch(TEXT_PROMPT_PATH, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify(body),
+        signal,
+    });
+    if (!response.ok) throw new ServiceError(errorText(response.status, await response.text()));
+    const { shapes } = await response.json();
+    return shapes;
+}

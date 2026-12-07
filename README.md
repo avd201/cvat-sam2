@@ -1,29 +1,33 @@
-# cvat-sam2 — SAM 2 for CVAT Community
+# cvat-sam2 — Segment Anything for CVAT Community
 
 Watch demon:
 [![Watch the video](https://img.youtube.com/vi/u4cDmiqPOdw/maxresdefault.jpg)](https://youtu.be/u4cDmiqPOdw)
 
-Run local SAM 2 segmentation and video propagation in CVAT Community. Select objects in the annotation UI, propagate them forward, correct them, or convert existing annotations to box tracks.
+Run local SAM 2.1 or SAM 3.1 segmentation and video propagation in CVAT Community. Select objects in the annotation UI, propagate them forward, correct them, or convert existing annotations to box tracks.
 
 **Start here: [Deployment guide](docs/DEPLOYMENT.md).** It covers a fresh Ubuntu/NVIDIA machine, CVAT, Nuclio, the SAM service, the UI plugin, HTTPS, verification, updates, and rollback.
 
-The project root now contains **`2026-11-13.1-retained-interpolation`**. Clone this repository and build directly; no release ZIP extraction is needed. [Source provenance](docs/RELEASE_SOURCE.md) records the verified archive used for this promotion.
+Clone this repository and build directly. The root includes the retained-interpolation release. [Source provenance](docs/RELEASE_SOURCE.md) records the verified archive used for this promotion.
 
 | Component | Supported version |
 |---|---|
 | CVAT Community and SDK | `v2.78.0` / `2.78.0` |
 | Nuclio dashboard and CLI | `1.16.3` |
 | SAM 2 | commit `2b90b9f5ceec907a1c18123530e92e794ad901a4` |
-| Model | SAM 2.1 Hiera-Large |
-| UI plugin | `2026-11-13.1-retained-interpolation` |
+| SAM 3.1 | commit `31cb7e624e4fe95301b1be1d4e809111593d2e45` |
+| Models | SAM 2.1 Hiera-Large (default), SAM 3.1 Object Multiplex |
+| UI plugin | `2026-12-07.1-sam3.1` |
 
 The UI plugin is compiled into a dedicated local CVAT image. `scripts/compose.sh` applies the required overlays and reads one shared `.env` for both Compose projects. Keep CVAT at the supported tag: the plugin uses internal CVAT APIs.
 
 ```text
-Interactive mask: browser → CVAT → internal Nuclio dashboard → Nuclio proxy → SAM service
+Point or box:     browser → CVAT → internal Nuclio dashboard → Nuclio proxy → SAM service
+Text prompt:      browser → CVAT Traefik /sam2 → SAM service → CVAT frame
 Propagation:      browser → CVAT Traefik /sam2 → SAM service → CVAT frames
                   results → browser annotations → Ctrl+S to persist
 ```
+
+Set `SEG_BACKEND=sam3.1` in the deployment's `.env` to enable **Menu → Segment with text…**. Both models support point and box prompts and propagation from existing masks. [SAM 3.1 deployment](docs/DEPLOYMENT.md#select-sam-31)
 
 Nuclio functions do not publish host ports. The Compose helper configures internal dashboard invocation and keeps the dashboard private. Existing installations must follow the [private Nuclio migration steps](docs/DEPLOYMENT.md#upgrade-an-existing-installation-to-private-nuclio-invocation), including redeploying the function; pulling the code alone does not close its old port.
 
