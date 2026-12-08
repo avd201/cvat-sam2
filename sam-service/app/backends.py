@@ -1,6 +1,4 @@
-"""Model backends. The HTTP layer only talks to `SegmentationBackend`, so SAM 2 can later be
-swapped for another model by adding a class here (Stage 1 only needs single-image interaction;
-video methods are added in Stage 2)."""
+"""Segmentation backend interface, shared GPU accounting and SAM 2 implementations."""
 from __future__ import annotations
 
 import abc
@@ -36,6 +34,7 @@ class BackendStats:
 
 class SegmentationBackend(abc.ABC):
     name = "abstract"
+    supports_text = False
 
     def __init__(self) -> None:
         self.stats = BackendStats()
@@ -50,7 +49,11 @@ class SegmentationBackend(abc.ABC):
         box: list[float] | None,
     ) -> InteractResult:
         """`image_key` identifies the image content; `get_image` decodes it (RGB uint8 HxWx3)
-        and is only called on an embedding-cache miss."""
+        when the backend needs the image."""
+
+    def interact_text(self, get_image: Callable[[], np.ndarray], prompt: str) -> list[InteractResult]:
+        """Return the detected instances for a text concept on one image."""
+        raise ValueError(f"Text prompts require SAM 3.1 (active backend: {self.name})")
 
     def propagate(
         self,
@@ -187,24 +190,12 @@ class FakeBackend(SegmentationBackend):
             yield idx, out
 
 
-class Sam2ImageBackend(SegmentationBackend):
-    """SAM 2 / 2.1 single-image interactive segmentation (SAM2ImagePredictor).
+class TorchBackend(SegmentationBackend):
+    """Shared PyTorch memory accounting and inference contexts."""
 
-    The model is built once in __init__. The image embedding is cached (LRU, keyed by image
-    content hash) so repeated clicks on the same frame skip the expensive image encoder.
-    NOTE: the cache restores the predictor's private attributes (_features, _orig_hw,
-    _is_image_set) because SAM2ImagePredictor has no public API for exporting/importing an
-    embedding. This is technical debt: re-check on any sam2 upgrade (pin the commit).
-    """
-
-    name = "sam2-image"
-
-    def __init__(self, config: str, checkpoint: str, device: str = "cuda", cache_size: int = 4,
-                 memory_limit_gb: float | None = None) -> None:
+    def __init__(self, device: str, memory_limit_gb: float | None) -> None:
         super().__init__()
         import torch
-        from sam2.build_sam import build_sam2
-        from sam2.sam2_image_predictor import SAM2ImagePredictor
 
         self._torch = torch
         self._device = device
@@ -219,13 +210,6 @@ class Sam2ImageBackend(SegmentationBackend):
             total = torch.cuda.get_device_properties(idx).total_memory
             torch.cuda.set_per_process_memory_fraction(memory_fraction(memory_limit_gb, total), idx)
             log.info("GPU memory cap: %.1f GiB of %.1f GiB (PyTorch allocator only)", memory_limit_gb, total / 2**30)
-        log.info("Loading SAM 2: config=%s checkpoint=%s device=%s", config, checkpoint, device)
-        model = build_sam2(config, checkpoint, device=device)
-        self._predictor = SAM2ImagePredictor(model)
-        self.stats.model_loads += 1
-        self._cache: OrderedDict[str, dict] = OrderedDict()
-        self._cache_size = cache_size
-        self._lock = threading.Lock()  # one GPU job at a time
 
     def is_out_of_memory(self, exc):
         if isinstance(exc, self._torch.cuda.OutOfMemoryError):
@@ -267,6 +251,33 @@ class Sam2ImageBackend(SegmentationBackend):
         if self._device.startswith("cuda"):
             return self._torch.autocast("cuda", dtype=self._torch.bfloat16)
         return self._torch.autocast("cpu", enabled=False)
+
+
+class Sam2ImageBackend(TorchBackend):
+    """SAM 2 / 2.1 single-image interactive segmentation (SAM2ImagePredictor).
+
+    The model is built once in __init__. The image embedding is cached (LRU, keyed by image
+    content hash) so repeated clicks on the same frame skip the expensive image encoder.
+    NOTE: the cache restores the predictor's private attributes (_features, _orig_hw,
+    _is_image_set) because SAM2ImagePredictor has no public API for exporting/importing an
+    embedding. This is technical debt: re-check on any sam2 upgrade (pin the commit).
+    """
+
+    name = "sam2-image"
+
+    def __init__(self, config: str, checkpoint: str, device: str = "cuda", cache_size: int = 4,
+                 memory_limit_gb: float | None = None) -> None:
+        super().__init__(device, memory_limit_gb)
+        from sam2.build_sam import build_sam2
+        from sam2.sam2_image_predictor import SAM2ImagePredictor
+
+        log.info("Loading SAM 2: config=%s checkpoint=%s device=%s", config, checkpoint, device)
+        model = build_sam2(config, checkpoint, device=device)
+        self._predictor = SAM2ImagePredictor(model)
+        self.stats.model_loads += 1
+        self._cache: OrderedDict[str, dict] = OrderedDict()
+        self._cache_size = cache_size
+        self._lock = threading.Lock()  # one GPU job at a time
 
     def interact(self, image_key, get_image, pos_points, neg_points, box):
         _validate(pos_points, neg_points, box)

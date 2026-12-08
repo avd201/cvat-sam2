@@ -1,4 +1,4 @@
-"""Persistent local segmentation service (Stage 1: interactive single-image segmentation).
+"""Persistent local segmentation service for image prompts and video propagation.
 
 The backend (and therefore the model) is created ONCE in the FastAPI lifespan and lives for the
 life of the process. Run with exactly ONE uvicorn worker: model + caches are per-process.
@@ -17,14 +17,14 @@ import shutil
 import tempfile
 import threading
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 
 import numpy as np
 from concurrent.futures import ThreadPoolExecutor
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import StreamingResponse
-from PIL import Image
+from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel, Field, ValidationError
 
 from sam2common.polygon import mask_to_polygon, polygon_to_mask
@@ -64,6 +64,15 @@ def build_backend() -> SegmentationBackend:
             cache_size=cache,
             memory_limit_gb=GPU_MEMORY_LIMIT_GB,
         )
+    if kind == "sam3.1":
+        from .sam31 import Sam31Backend
+
+        return Sam31Backend(
+            checkpoint=os.environ.get("SAM31_CHECKPOINT", "/checkpoints/sam3.1_multiplex.pt"),
+            device=os.environ.get("DEVICE", "cuda"),
+            max_objects=MAX_OBJECTS,
+            memory_limit_gb=GPU_MEMORY_LIMIT_GB,
+        )
     raise RuntimeError(f"Unknown SEG_BACKEND={kind!r}")
 
 
@@ -88,6 +97,14 @@ class InteractRequest(BaseModel):
     pos_points: list[list[float]] = []
     neg_points: list[list[float]] = []
     obj_bbox: list[list[float]] | None = None  # flat list of corner pairs, 2 per rectangle
+    text_prompt: str | None = Field(default=None, max_length=256)
+
+
+class TextJobRequest(BaseModel):
+    job_id: int = Field(gt=0)
+    frame: int = Field(ge=0)
+    org: str = ""
+    text_prompt: str = Field(max_length=256)
 
 
 @app.get("/healthz")
@@ -97,6 +114,7 @@ def healthz():
     return {
         "status": "ok",
         "backend": b.name,
+        "text_prompts": b.supports_text,
         "model_loads": s.model_loads,
         "requests_served": s.requests_served,
         "embedding_cache_hits": s.embedding_cache_hits,
@@ -114,6 +132,39 @@ def healthz():
     }
 
 
+@contextmanager
+def _inference_errors(backend: SegmentationBackend):
+    try:
+        yield
+    except (ValueError, UnidentifiedImageError) as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:
+        log.exception("Inference failed")
+        if backend.is_out_of_memory(e):
+            raise HTTPException(503, "The GPU is out of memory; try again in a moment (a propagation may be running)")
+        raise HTTPException(500, "Inference failed; see service logs")
+
+
+def _text_prompt(text: str, backend: SegmentationBackend) -> str:
+    prompt = text.strip()
+    if not prompt:
+        raise HTTPException(400, "Enter a text prompt")
+    if not backend.supports_text:
+        raise HTTPException(400, f"Text prompts require SAM 3.1 (active backend: {backend.name})")
+    return prompt
+
+
+def _text_shapes(backend, get_image, text):
+    with _inference_errors(backend):
+        results = backend.interact_text(get_image, text)
+    shapes = []
+    for result in results:
+        points = mask_to_cvat_points(result.mask)
+        if points is not None:
+            shapes.append({"type": "mask", "points": points, "attributes": [], "score": result.score})
+    return shapes
+
+
 @app.post("/v1/interact")
 def interact(req: InteractRequest):
     try:
@@ -125,6 +176,13 @@ def interact(req: InteractRequest):
     def get_image() -> np.ndarray:
         return np.array(Image.open(io.BytesIO(raw)).convert("RGB"))
 
+    backend: SegmentationBackend = app.state.backend
+    if req.text_prompt is not None:
+        if req.pos_points or req.neg_points or req.obj_bbox:
+            raise HTTPException(400, "Submit text and point or box prompts in separate requests")
+        shapes = _text_shapes(backend, get_image, _text_prompt(req.text_prompt, backend))
+        return {"shapes": shapes, "score": max((shape["score"] for shape in shapes), default=0.0)}
+
     box = None
     if req.obj_bbox:
         if len(req.obj_bbox) < 2:
@@ -134,20 +192,48 @@ def interact(req: InteractRequest):
         (x1, y1), (x2, y2) = req.obj_bbox[0], req.obj_bbox[1]
         box = [min(x1, x2), min(y1, y2), max(x1, x2), max(y1, y2)]
 
-    try:
-        res = app.state.backend.interact(key, get_image, req.pos_points, req.neg_points, box)
-    except ValueError as e:
-        raise HTTPException(400, str(e))
-    except Exception as e:  # noqa: BLE001
-        log.exception("Inference failed")
-        if app.state.backend.is_out_of_memory(e):
-            raise HTTPException(503, "The GPU is out of memory; try again in a moment (a propagation may be running)")
-        raise HTTPException(500, "Inference failed; see service logs")
+    with _inference_errors(backend):
+        res = backend.interact(key, get_image, req.pos_points, req.neg_points, box)
 
     points = mask_to_cvat_points(res.mask)
     if points is None:
         return {"shapes": [], "score": res.score}
     return {"shapes": [{"type": "mask", "points": points, "attributes": []}], "score": res.score}
+
+
+@app.get("/v1/interact-job")
+def text_prompt_capabilities(request: Request):
+    try:
+        app.state.cvat.check_auth(dict(request.headers))
+    except CvatError as e:
+        raise HTTPException(e.status, str(e))
+    backend: SegmentationBackend = app.state.backend
+    return {"backend": backend.name, "text_prompts": backend.supports_text}
+
+
+@app.post("/v1/interact-job")
+def interact_job(req: TextJobRequest, request: Request):
+    """Segment the requested CVAT frame using only the caller's CVAT permissions."""
+    cvat: CvatClient = app.state.cvat
+    backend: SegmentationBackend = app.state.backend
+    headers = dict(request.headers)
+    try:
+        cvat.check_auth(headers)
+        start, stop = cvat.job_range(headers, req.job_id, req.org)
+    except CvatError as e:
+        raise HTTPException(e.status, str(e))
+    if not start <= req.frame <= stop:
+        raise HTTPException(400, "Frame is outside the job")
+    prompt = _text_prompt(req.text_prompt, backend)
+    try:
+        raw = cvat.fetch_frame(headers, req.job_id, req.frame, req.org)
+        with Image.open(io.BytesIO(raw)) as image:
+            rgb = np.array(image.convert("RGB"))
+    except CvatError as e:
+        raise HTTPException(e.status, str(e))
+    except OSError:
+        raise HTTPException(502, "Could not decode the frame returned by CVAT")
+    return {"shapes": _text_shapes(backend, lambda: rgb, prompt)}
 
 
 class PropagateMeta(BaseModel):

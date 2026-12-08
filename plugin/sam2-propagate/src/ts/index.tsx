@@ -6,7 +6,9 @@ import React from 'react';
 import { createRoot, Root } from 'react-dom/client';
 import Modal from 'antd/lib/modal';
 import { ComponentBuilder, PluginEntryPoint } from 'components/plugins-entrypoint';
-import { Job, ObjectState } from 'cvat-core-wrapper';
+import {
+    Job, LabelType, ObjectState, ObjectType, ShapeType, Source,
+} from 'cvat-core-wrapper';
 import {
     LooseShape, Message, OutputKind, allowedOutputs, buildBody, buildMultiBody, commonOutputs, droppedFrames,
     pointsAreValid, roiLinesFromStates, suggestGroup, summarizeGroups, toAbsolute, unsupportedReason,
@@ -15,6 +17,7 @@ import { runPropagation, runPropagationMulti } from './service';
 import { applyResults, deleteForward } from './apply';
 import { boxSourceKey, convertToBoxTracks } from './boxes';
 import { PLUGIN_VERSION } from './version';
+import TextPromptDialog from './text-prompt';
 import Sam2Dialog, {
     BoxDialog, DeleteDialog, ObjectChoice, ProgressReporter, RunConfig,
 } from './ui';
@@ -361,6 +364,54 @@ const builder: ComponentBuilder = ({
         );
     };
 
+    const openTextPrompt = (): void => {
+        if (root) return;
+        const { annotation, organizations } = store.getState();
+        const job = annotation.job.instance;
+        if (!job) return;
+        const { number: frame } = annotation.player.frame;
+        const labels = job.labels.filter((label) => label.type === LabelType.ANY || label.type === LabelType.MASK);
+        if (!labels.length) {
+            Modal.info({ title: 'Segment with text', content: 'This job needs a mask or unrestricted label.' });
+            return;
+        }
+        show(
+            <TextPromptDialog
+                jobId={job.id}
+                frame={frame}
+                org={organizations.current?.slug ?? ''}
+                labels={labels}
+                addMasks={async (matches, labelId) => {
+                    const current = store.getState().annotation;
+                    if (current.job.instance !== job || current.player.frame.number !== frame) {
+                        throw new Error('The active job or frame changed. Reopen the text prompt on the current frame.');
+                    }
+                    const label = labels.find((candidate) => candidate.id === labelId);
+                    if (!label) throw new Error('Choose a mask label.');
+                    const states = matches.map(({ points, score }) => new ObjectState({
+                        objectType: ObjectType.SHAPE,
+                        shapeType: ShapeType.MASK,
+                        source: Source.SEMI_AUTO,
+                        label,
+                        frame,
+                        points,
+                        score,
+                    }));
+                    await job.annotations.put(states);
+                    if (store.getState().annotation.job.instance === job) {
+                        refresh(store.getState().annotation.player.frame.number);
+                    }
+                }}
+                onClose={closeDialog}
+            />,
+        );
+    };
+
+    const textPromptItem = ({ key }: { key: string | number }) => ({
+        key: `sam-text-prompt-${key}`,
+        label: 'Segment with text…',
+        onClick: openTextPrompt,
+    });
     const boxItem = ({ key }: { key: string | number }) => ({
         key: `sam2-boxes-${key}`,
         label: 'SAM 2: convert to box tracks…',
@@ -380,6 +431,7 @@ const builder: ComponentBuilder = ({
     dispatch(actionCreators.addUIComponent(MENU_PATH, deleteItem as any, { weight: 16, shouldBeRendered: () => true }));
 
     dispatch(actionCreators.addUIComponent(MENU_PATH, boxItem as any, { weight: 17, shouldBeRendered: () => true }));
+    dispatch(actionCreators.addUIComponent(MENU_PATH, textPromptItem as any, { weight: 18, shouldBeRendered: () => true }));
 
     const onKeyDown = (event: KeyboardEvent): void => {
         if (!(event.altKey && event.shiftKey)) return;
@@ -399,6 +451,7 @@ const builder: ComponentBuilder = ({
             dispatch(actionCreators.removeUIComponent(MENU_PATH, propagateItem as any));
             dispatch(actionCreators.removeUIComponent(MENU_PATH, deleteItem as any));
             dispatch(actionCreators.removeUIComponent(MENU_PATH, boxItem as any));
+            dispatch(actionCreators.removeUIComponent(MENU_PATH, textPromptItem as any));
             closeDialog();
         },
     };

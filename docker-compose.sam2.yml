@@ -5,12 +5,14 @@ services:
     build:
       context: .
       dockerfile: sam-service/Dockerfile
+      target: "${SEG_BACKEND:-sam2}"
     container_name: sam2-service
     restart: unless-stopped
     volumes:
       - ./checkpoints:/checkpoints:ro
     environment:
       LOG_LEVEL: INFO
+      SEG_BACKEND: "${SEG_BACKEND:-sam2}"
       EMBEDDING_CACHE_SIZE: "${EMBEDDING_CACHE_SIZE:-4}"
       MAX_PROPAGATION_FRAMES: "${MAX_PROPAGATION_FRAMES:-600}"
       MAX_OBJECTS: "${MAX_OBJECTS:-8}"  # VRAM grows with objects x frames
@@ -31,13 +33,13 @@ services:
       # from other machines. The service has NO authentication.
       - "127.0.0.1:8000:8000"
     labels:
-      # Expose ONLY the endpoint used by the CVAT UI plugin, on CVAT's own address (same origin => the browser
-      # sends its CVAT session cookie, no CORS). That endpoint authenticates every call against CVAT before any
+      # Expose only the two job endpoints used by the CVAT UI plugin on CVAT's own address. They
+      # authenticate calls against CVAT using the browser's session before doing any
       # GPU work. The raw endpoints (/v1/interact, /v1/video/propagate) have no login check and stay private.
       traefik.enable: "true"
       traefik.docker.network: cvat_cvat
       traefik.http.services.sam2.loadbalancer.server.port: "8000"
-      traefik.http.routers.sam2.rule: Host(`${CVAT_HOST:-localhost}`) && Path(`/sam2/v1/video/propagate-job`)
+      traefik.http.routers.sam2.rule: Host(`${CVAT_HOST:-localhost}`) && (Path(`/sam2/v1/video/propagate-job`) || Path(`/sam2/v1/interact-job`))
       traefik.http.routers.sam2.entrypoints: web
       traefik.http.routers.sam2.middlewares: sam2-strip
       traefik.http.middlewares.sam2-strip.stripprefix.prefixes: /sam2

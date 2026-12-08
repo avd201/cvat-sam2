@@ -29,7 +29,7 @@ def deployment(tmp_path):
         'CVAT_VERSION=wrong\nMAX_PROPAGATION_FRAMES=32\nMAX_OBJECTS=2\n'
         'MAX_QUEUE=3\nEMBEDDING_CACHE_SIZE=1\n'
     )
-    env = {k: v for k, v in os.environ.items() if not k.startswith(('CVAT_', 'MAX_', 'EMBEDDING_'))}
+    env = {k: v for k, v in os.environ.items() if not k.startswith(('CVAT_', 'MAX_', 'EMBEDDING_', 'SEG_BACKEND'))}
     return root, env
 
 
@@ -48,6 +48,8 @@ def render(deployment, project, https):
 def test_sam_configuration(deployment, https):
     config = render(deployment, 'sam2', https)
     svc = config['services']['sam2-service']
+    assert svc['build']['target'] == 'sam2'
+    assert svc['environment']['SEG_BACKEND'] == 'sam2'
     assert svc['environment']['CVAT_HOST_HEADER'] == 'annotate.example.org'
     assert svc['environment']['MAX_PROPAGATION_FRAMES'] == '32'
     assert svc['environment']['MAX_OBJECTS'] == '2'
@@ -59,10 +61,20 @@ def test_sam_configuration(deployment, https):
     assert config['networks']['cvat_cvat']['external'] is True
     labels = svc['labels']
     assert labels['traefik.http.routers.sam2.rule'] == (
-        'Host(`annotate.example.org`) && Path(`/sam2/v1/video/propagate-job`)'
+        'Host(`annotate.example.org`) && '
+        '(Path(`/sam2/v1/video/propagate-job`) || Path(`/sam2/v1/interact-job`))'
     )
     assert labels['traefik.http.routers.sam2.entrypoints'] == ('websecure' if https else 'web')
     assert ('traefik.http.routers.sam2.tls.certresolver' in labels) is https
+
+
+def test_select_sam31_at_deploy_time(deployment):
+    root, _ = deployment
+    with (root / '.env').open('a') as env_file:
+        env_file.write('SEG_BACKEND=sam3.1\n')
+    service = render(deployment, 'sam2', False)['services']['sam2-service']
+    assert service['build']['target'] == 'sam3.1'
+    assert service['environment']['SEG_BACKEND'] == 'sam3.1'
 
 
 @pytest.mark.parametrize('https', [False, True])

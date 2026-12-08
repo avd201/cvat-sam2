@@ -1,8 +1,8 @@
-# Deploy CVAT with local SAM 2
+# Deploy CVAT with local SAM 2.1 or SAM 3.1
 
 This runbook targets **Ubuntu 24.04, Linux x86-64, an NVIDIA GPU, and CVAT/SAM on the same host**. Run commands as your normal user unless they explicitly use `sudo`. Start with HTTP over an SSH tunnel; enable HTTPS before public access.
 
-Supported versions: CVAT **v2.78.0**, Nuclio **1.16.3**, plugin **2026-11-13.1-retained-interpolation**. The root source is the promoted release; **no ZIP download or extraction is required**.
+Supported versions: CVAT **v2.78.0**, Nuclio **1.16.3**, plugin **2026-12-07.1-sam3.1**. The root source is the promoted release; **no ZIP download or extraction is required**.
 
 Planning recommendation: 8 CPU cores, 32 GB RAM, 24 GB GPU VRAM, and 80 GB free SSD plus video storage. These are not measured minimums. Actual capacity depends on frames and objects. Begin acceptance with one object and 20–30 frames.
 
@@ -21,7 +21,7 @@ sudo ubuntu-drivers autoinstall
 sudo reboot
 ```
 
-Reconnect and rerun `nvidia-smi`. The service uses CUDA 12.1; a compatible NVIDIA host driver is required. A separate host CUDA toolkit is unnecessary.
+Reconnect and rerun `nvidia-smi`. Use a host driver that supports CUDA 12.1 for SAM 2.1 or CUDA 12.8 for SAM 3.1. The containers supply the CUDA runtime.
 
 Install Docker from its Ubuntu repository on a fresh machine (for an existing installation, verify it rather than reinstalling):
 
@@ -79,7 +79,7 @@ cat plugin/VERSION
 git -C ../cvat describe --tags --exact-match
 ```
 
-Expected: `2026-11-13.1-retained-interpolation` and `v2.78.0`. Record `git rev-parse HEAD` with deployment records. To deploy a reviewed commit later, check out that commit explicitly before building.
+The current plugin version is `2026-12-07.1-sam3.1`. The CVAT tag is `v2.78.0`. Record `git rev-parse HEAD` with deployment records. To deploy a reviewed commit later, check out that commit explicitly before building.
 
 The directory layout matters: the helper defaults to the sibling `../cvat` checkout. For another location, export `CVAT_DIR=/absolute/path/to/cvat`; supply the same path to `plugin/build_ui.sh`.
 
@@ -131,7 +131,7 @@ docker logs --tail 100 cvat_server
 The initial UI build can take 10+ minutes and several GB RAM. It compiles the plugin into:
 
 ```text
-cvat/ui:sam2-v2.78.0-2026-11-13.1-retained-interpolation
+cvat/ui:sam2-v2.78.0-2026-12-07.1-sam3.1
 ```
 
 The custom UI overlay has `pull_policy: never`; missing-image errors mean the local build has not completed. Stock `cvat/ui:v2.78.0` is not used by the helper. Use the helper for subsequent CVAT operations so the custom image and serverless settings stay applied.
@@ -207,9 +207,9 @@ Wait for model loading, then check:
 curl -fsS http://127.0.0.1:8000/healthz | python3 -m json.tool
 ```
 
-Expect `status: ok`, `backend: sam2`, `model_loads: 2`, `outputs: ["mask", "polygon"]`, `roi_max_lines: 8`, and queue/GPU statistics. At idle, `propagation_busy` is false and `queue_waiting` is zero. Keep exactly one Uvicorn worker; each extra worker loads another model pair and creates a separate queue.
+Expect `status: ok`, `backend: sam2`, `model_loads: 2`, `outputs: ["mask", "polygon"]`, `roi_max_lines: 8`, and queue/GPU statistics. At idle, `propagation_busy` is false and `queue_waiting` is zero. Keep exactly one Uvicorn worker; each extra worker reloads the model weights and creates a separate queue.
 
-Deploy the lightweight interactive proxy:
+Deploy the lightweight interactive proxy for point and box prompts.
 
 ```bash
 ./deploy_nuclio.sh
@@ -219,6 +219,30 @@ nuctl get function --platform local
 Expect `sam2-service-interactor` to become `ready`. The proxy reaches `http://sam2-service:8000` on `cvat_cvat`; it does not load another GPU model. Its HTTP trigger has `disablePortPublishing: true`: there must be no published host port for this function. CVAT's server and annotation worker invoke it through the internal Nuclio dashboard using `CVAT_NUCLIO_INVOKE_METHOD=dashboard`, set by `docker-compose.cvat-serverless.yml` through the helper. Keep this overlay applied to both HTTP and HTTPS deployments.
 
 The Nuclio dashboard **must remain private**: it can invoke functions and has Docker-socket access. The overlay clears its published ports and disables its Traefik routing. Keep SAM's raw port loopback-only and allow only required ingress at the cloud firewall. Raw inference endpoints still trust the host/Docker network; do not attach untrusted workloads to it. Do not add a function trigger `port`: Nuclio 1.16.3 gives an explicit port precedence over `disablePortPublishing`.
+
+### Select SAM 3.1
+
+The `SEG_BACKEND` setting in `.env` selects the model at build and deployment time. The default `sam2` uses SAM 2.1 Hiera-Large. Set `SEG_BACKEND=sam3.1` for SAM 3.1 Object Multiplex. The SAM 3.1 image uses PyTorch 2.10 and CUDA 12.8 and requires an NVIDIA driver compatible with CUDA 12.8 and a GPU with native BF16 support.
+
+Request access to the Meta checkpoint and install the Hugging Face CLI on the host. Run these commands from the project root.
+
+```sh
+hf auth login
+hf download facebook/sam3.1 sam3.1_multiplex.pt --local-dir ./checkpoints
+./scripts/compose.sh sam2 up -d --build
+curl -fsS http://127.0.0.1:8000/healthz | python3 -m json.tool
+```
+
+The health response should contain `backend: sam3.1`, `text_prompts: true`, and `model_loads: 1`. The weights are mounted read-only from `./checkpoints`. [SAM 3.1 checkpoint](https://huggingface.co/facebook/sam3.1)
+
+On an existing installation, rebuild and recreate the CVAT UI once to add the text dialog.
+
+```sh
+./plugin/build_ui.sh ../cvat
+./scripts/compose.sh cvat up -d --no-deps cvat_ui
+```
+
+Use `--https` before the project name in both Compose commands on HTTPS deployments. Switching back to SAM 2.1 uses `SEG_BACKEND=sam2` and a rebuild of the SAM service with the SAM 2.1 checkpoint present.
 
 ### Upgrade an existing installation to private Nuclio invocation
 
@@ -240,12 +264,12 @@ Verify AI Tools interactive segmentation from an authenticated CVAT job, then pr
 Hard-refresh the browser with Ctrl+Shift+R. Open developer tools and find:
 
 ```text
-[SAM 2 plugin] version 2026-11-13.1-retained-interpolation loaded
+[SAM 2 plugin] version 2026-12-07.1-sam3.1 loaded
 ```
 
 In an annotation job, the top-left Menu should offer SAM 2 propagation, deletion from here, and box conversion. The interactor should appear as **AI Tools → Interactors → Segment Anything 2 (local service)**.
 
-The plugin calls `/sam2/v1/video/propagate-job` on the CVAT origin. Traefik routes only this endpoint to SAM, and SAM checks the caller's session and job access against CVAT before inference. No plugin API key, browser service URL, or CORS configuration is required.
+Traefik routes the plugin's `/sam2/v1/video/propagate-job` and `/sam2/v1/interact-job` endpoints on the CVAT origin. SAM checks the caller's session and job access against CVAT before fetching frames or running inference.
 
 As a routing-only check, open `http://YOUR_HOST:8080/sam2/v1/video/propagate-job` in a browser. A GET should receive **405 Method Not Allowed**, since the endpoint accepts POST. HTML from CVAT or a 404 usually means a hostname/overlay mismatch. This does not prove successful authenticated propagation.
 
@@ -254,13 +278,13 @@ As a routing-only check, open `http://YOUR_HOST:8080/sam2/v1/video/propagate-job
 These checks are required on the target machine; automated CPU tests do not establish GPU/browser readiness.
 
 1. Upload a short video and add an object label.
-2. Create a mask with the SAM 2 interactor, accept it, and save with Ctrl+S.
+2. Create a mask with the point interactor, accept it, and save with Ctrl+S. For SAM 3.1, also run **Menu → Segment with text…** on a frame with several instances of the same object. Enter a short description, choose a label, find the masks, and add them.
 3. Select the object and run **Menu → SAM 2: propagate object…** (Alt+Shift+P). Choose 20–30 frames and one object initially.
 4. Try grouped-mask output, then polygon-track output on a fresh object. Results should appear without reloading. Save, reload, and confirm persistence.
 5. Correct an object on a later frame and re-propagate. Earlier geometry should stay unchanged. With a redrawn mask, use **Result belongs to** to replace the intended existing object.
 6. Test multi-selection and **convert to box tracks**. Confirm originals are kept by default, then separately test replacement on a fresh copy.
 7. For the retained-interpolation fix, create sparse polygon keyframes with different shapes/vertex counts. From an intermediate interpolated frame, independently test re-propagation and both deletion modes. Compare every retained frame, metadata, and track ID. Include an outside gap and an unrelated object. Save, reload, and export/reimport to check persistence.
-8. Check `/healthz` again: propagation counters grow, `model_loads` stays 2, and the queue becomes idle.
+8. Check `/healthz` again: propagation counters grow, `model_loads` stays at its startup value, and the queue becomes idle.
 
 Grouped masks are separate shapes sharing a group ID; polygon output is one track but loses holes and detached components. The interpolation fix can add explicit keyframes to preserve geometry. Whole-operation Undo and general transaction rollback are not available. Save/export a baseline before large changes. The release notes list remaining audit findings; this runbook does not claim they are resolved.
 
@@ -299,7 +323,7 @@ For HTTPS use `./scripts/compose.sh --https sam2 ...` instead.
 | `MAX_PROPAGATION_FRAMES` | 600 | Total frames including prompt; end frame is inclusive |
 | `MAX_OBJECTS` | 8 | Objects tracked in one run |
 | `MAX_QUEUE` | 8 | Waiting runs behind one active propagation |
-| `EMBEDDING_CACHE_SIZE` | 4 | Cached image embeddings |
+| `EMBEDDING_CACHE_SIZE` | 4 | Cached image embeddings for SAM 2.1 |
 | `GPU_MEMORY_LIMIT_GB` | unset | Optional PyTorch allocator cap in GiB |
 
 GPU memory grows with objects and frames. 600 model input frames use roughly 7 GB CPU RAM before other overhead; queued runs also retain JPEGs on container disk. Split long ranges into segments starting at the previous segment's final frame. Temporal memory is lost at segment boundaries. Reduce ranges/objects on OOM. The optional memory cap excludes the CUDA context and is intended for rehearsing a smaller card, not guaranteeing capacity.
@@ -310,7 +334,7 @@ The SAM commit, model, and major image tags are pinned; the archive does not con
 ./scripts/freeze_service_deps.sh
 ```
 
-Preserve `sam-service/constraints.txt` with deployment records or commit it for subsequent builds. Keep tested image backups; a future build without constraints may resolve different transitive packages. Do not add weights, `.env`, or credentials to Git.
+Preserve the generated constraints file with deployment records or commit it for subsequent builds. SAM 2.1 uses `sam-service/constraints.txt` and SAM 3.1 uses `sam-service/constraints-sam3.1.txt`. Keep tested image backups; a future build without constraints may resolve different transitive packages. Do not add weights, `.env`, or credentials to Git.
 
 ## Existing installations, updates and rollback
 

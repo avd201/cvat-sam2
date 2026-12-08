@@ -409,3 +409,55 @@ def test_job_run_oom_is_reported_clearly(setup):
     err = lines(c.post("/v1/video/propagate-job", json=multi_body(to_frame=8)))[-1]["error"]
     assert "ran out of memory" in err and "2 object(s)" in err and "4 frames" in err
     assert c.get("/healthz").json()["propagation_busy"] is False
+
+
+def text_body(**kwargs):
+    return {"job_id": 7, "frame": 5, "org": "my-org", "text_prompt": "  red bicycle  ", **kwargs}
+
+
+def test_text_prompt_uses_job_access_and_returns_each_mask(setup, monkeypatch):
+    from app.backends import InteractResult
+
+    client, backend, cvat = setup
+    monkeypatch.setattr(backend, "supports_text", True)
+
+    def segment(get_image, prompt):
+        assert get_image().shape == (H, W, 3)
+        assert prompt == "red bicycle"
+        mask = np.zeros((H, W), dtype=bool)
+        mask[1:5, 2:8] = True
+        return [InteractResult(mask, 0.9), InteractResult(np.fliplr(mask), 0.8)]
+
+    monkeypatch.setattr(backend, "interact_text", segment)
+    assert client.get("/v1/interact-job").json()["text_prompts"] is True
+    cvat.calls.clear()
+    result = client.post("/v1/interact-job", json=text_body(), headers={"Cookie": "sessionid=abc"})
+    assert result.status_code == 200
+    assert cvat.calls == [("auth", "sessionid=abc"), ("job", 7, "my-org"), ("frame", 5)]
+    left, right = result.json()["shapes"]
+    assert left["score"] == 0.9 and right["score"] == 0.8
+    assert cvat_points_to_mask(left["points"], H, W)[1, 2]
+    assert cvat_points_to_mask(right["points"], H, W)[1, W - 3]
+
+
+def test_text_prompt_refuses_unauthenticated_caller_and_unavailable_model(setup):
+    client, _, cvat = setup
+    cvat.auth_ok = False
+    assert client.get("/v1/interact-job").status_code == 401
+    cvat.calls.clear()
+    assert client.post("/v1/interact-job", json=text_body()).status_code == 401
+    assert cvat.calls == [("auth", None)]
+
+    cvat.auth_ok = True
+    assert client.get("/v1/interact-job").json()["text_prompts"] is False
+    response = client.post("/v1/interact-job", json=text_body())
+    assert response.status_code == 400 and "require SAM 3.1" in response.json()["detail"]
+    assert all(call[0] != "frame" for call in cvat.calls)
+
+
+@pytest.mark.parametrize("overrides", [{"frame": 101}, {"text_prompt": "   "}])
+def test_invalid_text_prompt_never_fetches_frames(setup, monkeypatch, overrides):
+    client, backend, cvat = setup
+    monkeypatch.setattr(backend, "supports_text", True)
+    assert client.post("/v1/interact-job", json=text_body(**overrides)).status_code == 400
+    assert all(call[0] != "frame" for call in cvat.calls)

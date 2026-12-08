@@ -17,6 +17,8 @@ def handler(context, event):
         "neg_points": body.get("neg_points") or [],
         "obj_bbox": body.get("obj_bbox") or None,
     }
+    if "text_prompt" in body:
+        payload["text_prompt"] = body["text_prompt"]
     req = urllib.request.Request(
         context.user_data.url + "/v1/interact",
         data=json.dumps(payload).encode(),
