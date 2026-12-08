@@ -2,7 +2,7 @@
 
 This runbook targets **Ubuntu 24.04, Linux x86-64, an NVIDIA GPU, and CVAT/SAM on the same host**. Run commands as your normal user unless they explicitly use `sudo`. Start with HTTP over an SSH tunnel; enable HTTPS before public access.
 
-Supported versions: CVAT **v2.78.0**, Nuclio **1.16.3**, plugin **2026-12-07.1-sam3.1**. The root source is the promoted release; **no ZIP download or extraction is required**.
+Supported versions: CVAT **v2.78.0**, Nuclio **1.16.3**, plugin **2026-12-07.2-sam3.1**. The root source is the promoted release; **no ZIP download or extraction is required**.
 
 Planning recommendation: 8 CPU cores, 32 GB RAM, 24 GB GPU VRAM, and 80 GB free SSD plus video storage. These are not measured minimums. Actual capacity depends on frames and objects. Begin acceptance with one object and 20–30 frames.
 
@@ -79,7 +79,7 @@ cat plugin/VERSION
 git -C ../cvat describe --tags --exact-match
 ```
 
-The current plugin version is `2026-12-07.1-sam3.1`. The CVAT tag is `v2.78.0`. Record `git rev-parse HEAD` with deployment records. To deploy a reviewed commit later, check out that commit explicitly before building.
+The current plugin version is `2026-12-07.2-sam3.1`. The CVAT tag is `v2.78.0`. Record `git rev-parse HEAD` with deployment records. To deploy a reviewed commit later, check out that commit explicitly before building.
 
 The directory layout matters: the helper defaults to the sibling `../cvat` checkout. For another location, export `CVAT_DIR=/absolute/path/to/cvat`; supply the same path to `plugin/build_ui.sh`.
 
@@ -131,7 +131,7 @@ docker logs --tail 100 cvat_server
 The initial UI build can take 10+ minutes and several GB RAM. It compiles the plugin into:
 
 ```text
-cvat/ui:sam2-v2.78.0-2026-12-07.1-sam3.1
+cvat/ui:sam2-v2.78.0-2026-12-07.2-sam3.1
 ```
 
 The custom UI overlay has `pull_policy: never`; missing-image errors mean the local build has not completed. Stock `cvat/ui:v2.78.0` is not used by the helper. Use the helper for subsequent CVAT operations so the custom image and serverless settings stay applied.
@@ -264,7 +264,7 @@ On an existing installation, rebuild and recreate the CVAT UI once to add the te
 ./scripts/compose.sh cvat up -d --no-deps cvat_ui
 ```
 
-In a CVAT job, open the top-left **Menu → Segment with text…**. Enter a short description, select a Mask or Any label, and click **Find masks**. Use **Add masks** to place the results on the current frame. The **AI Tools → Interactors** panel provides the click and box workflow through the local service. The Nuclio interactor's display name is independent of the backend reported by `/healthz`.
+In a CVAT job, open the top-left **Menu → Segment with text…**. Enter a short description and choose **Mask** or **Polygon** output. Select a compatible label, find the matches, and add them to the current frame. The **AI Tools → Interactors** panel provides the click and box workflow through the local service. The Nuclio interactor's display name is independent of the backend reported by `/healthz`.
 
 Use `--https` before the project name in both Compose commands on HTTPS deployments. Switching back to SAM 2.1 uses `SEG_BACKEND=sam2` and a rebuild of the SAM service with the SAM 2.1 checkpoint present.
 
@@ -288,7 +288,7 @@ Verify AI Tools interactive segmentation from an authenticated CVAT job, then pr
 Hard-refresh the browser with Ctrl+Shift+R. Open developer tools and find:
 
 ```text
-[SAM 2 plugin] version 2026-12-07.1-sam3.1 loaded
+[SAM 2 plugin] version 2026-12-07.2-sam3.1 loaded
 ```
 
 In an annotation job, the top-left Menu should offer SAM 2 propagation, deletion from here, and box conversion. The interactor should appear as **AI Tools → Interactors → Segment Anything 2 (local service)**.
@@ -302,7 +302,7 @@ As a routing-only check, open `http://YOUR_HOST:8080/sam2/v1/video/propagate-job
 These checks are required on the target machine; automated CPU tests do not establish GPU/browser readiness.
 
 1. Upload a short video and add an object label.
-2. Create a mask with the point interactor, accept it, and save with Ctrl+S. For SAM 3.1, also run **Menu → Segment with text…** on a frame with several instances of the same object. Enter a short description, choose a label, find the masks, and add them.
+2. Create a mask with the point interactor, accept it, and save with Ctrl+S. For SAM 3.1, also run **Menu → Segment with text…** on a frame with several instances of the same object. Enter a short description, choose a compatible label, and verify you can find and add both masks and polygons.
 3. Select the object and run **Menu → SAM 2: propagate object…** (Alt+Shift+P). Choose 20–30 frames and one object initially.
 4. Try grouped-mask output, then polygon-track output on a fresh object. Results should appear without reloading. Save, reload, and confirm persistence.
 5. Correct an object on a later frame and re-propagate. Earlier geometry should stay unchanged. With a redrawn mask, use **Result belongs to** to replace the intended existing object.

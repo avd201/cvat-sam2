@@ -16,7 +16,7 @@ Clone this repository and build directly. The root includes the retained-interpo
 | SAM 2 | commit `2b90b9f5ceec907a1c18123530e92e794ad901a4` |
 | SAM 3.1 | commit `31cb7e624e4fe95301b1be1d4e809111593d2e45` |
 | Models | SAM 2.1 Hiera-Large (default), SAM 3.1 Object Multiplex |
-| UI plugin | `2026-12-07.1-sam3.1` |
+| UI plugin | `2026-12-07.2-sam3.1` |
 
 The UI plugin is compiled into a dedicated local CVAT image. `scripts/compose.sh` applies the required overlays and reads one shared `.env` for both Compose projects. Keep CVAT at the supported tag: the plugin uses internal CVAT APIs.
 

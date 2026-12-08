@@ -8,8 +8,10 @@ import Button from 'antd/lib/button';
 import Form from 'antd/lib/form';
 import Input from 'antd/lib/input';
 import Modal from 'antd/lib/modal';
+import Radio from 'antd/lib/radio';
 import Select from 'antd/lib/select';
-import { Label } from 'cvat-core-wrapper';
+import { Label, LabelType } from 'cvat-core-wrapper';
+import { OutputKind } from './plan';
 import { promptCapabilities, runTextPrompt, TextPromptMatch } from './service';
 
 interface TextPromptDialogProps {
@@ -17,22 +19,33 @@ interface TextPromptDialogProps {
     frame: number;
     org: string;
     labels: Label[];
-    addMasks: (matches: TextPromptMatch[], labelId: number) => Promise<void>;
+    addShapes: (matches: TextPromptMatch[], labelId: number) => Promise<void>;
     onClose: () => void;
+}
+
+function labelsForOutput(labels: Label[], output: OutputKind): Label[] {
+    const type = output === 'polygon' ? LabelType.POLYGON : LabelType.MASK;
+    return labels.filter((label) => label.type === LabelType.ANY || label.type === type);
 }
 
 export default function TextPromptDialog(props: TextPromptDialogProps): JSX.Element {
     const {
-        jobId, frame, org, labels, addMasks, onClose,
+        jobId, frame, org, labels, addShapes, onClose,
     } = props;
     const [supported, setSupported] = useState<boolean | null>(null);
     const [prompt, setPrompt] = useState('');
-    const [labelId, setLabelId] = useState<number | undefined>(labels.length === 1 ? labels[0].id : undefined);
+    const [output, setOutput] = useState<OutputKind>(() => (labelsForOutput(labels, 'mask').length ? 'mask' : 'polygon'));
+    const [selectedLabel, setSelectedLabel] = useState<number>();
     const [matches, setMatches] = useState<TextPromptMatch[] | null>(null);
     const [busy, setBusy] = useState(false);
     const [adding, setAdding] = useState(false);
     const [error, setError] = useState('');
     const request = useRef<AbortController | null>(null);
+    const compatibleLabels = labelsForOutput(labels, output);
+    const labelId = compatibleLabels.length === 1 ? compatibleLabels[0].id :
+        compatibleLabels.find((label) => label.id === selectedLabel)?.id;
+    const shapeCount = matches?.length ?? 0;
+    const shapeName = shapeCount === 1 ? output : `${output}s`;
 
     useEffect(() => {
         const controller = new AbortController();
@@ -45,7 +58,7 @@ export default function TextPromptDialog(props: TextPromptDialogProps): JSX.Elem
         };
     }, []);
 
-    const findMasks = async (): Promise<void> => {
+    const findShapes = async (): Promise<void> => {
         const controller = new AbortController();
         request.current = controller;
         setBusy(true);
@@ -53,7 +66,7 @@ export default function TextPromptDialog(props: TextPromptDialogProps): JSX.Elem
         setMatches(null);
         try {
             setMatches(await runTextPrompt({
-                job_id: jobId, frame, org, text_prompt: prompt.trim(),
+                job_id: jobId, frame, org, text_prompt: prompt.trim(), output,
             }, controller.signal));
         } catch (reason) {
             if (!controller.signal.aborted) setError((reason as Error).message);
@@ -68,7 +81,7 @@ export default function TextPromptDialog(props: TextPromptDialogProps): JSX.Elem
         setAdding(true);
         setError('');
         try {
-            await addMasks(matches, labelId);
+            await addShapes(matches, labelId);
             onClose();
         } catch (reason) {
             setError((reason as Error).message);
@@ -90,14 +103,14 @@ export default function TextPromptDialog(props: TextPromptDialogProps): JSX.Elem
                     key='find'
                     type={matches?.length ? 'default' : 'primary'}
                     loading={busy}
-                    disabled={!supported || !prompt.trim() || adding}
-                    onClick={findMasks}
+                    disabled={!supported || !prompt.trim() || !compatibleLabels.length || busy || adding}
+                    onClick={findShapes}
                 >
-                    Find masks
+                    {`Find ${output}s`}
                 </Button>,
                 matches?.length ? (
                     <Button key='add' type='primary' loading={adding} disabled={labelId === undefined} onClick={add}>
-                        {matches.length === 1 ? 'Add mask' : `Add ${matches.length} masks`}
+                        {shapeCount === 1 ? `Add ${shapeName}` : `Add ${shapeCount} ${shapeName}`}
                     </Button>
                 ) : null,
             ]}
@@ -121,20 +134,37 @@ export default function TextPromptDialog(props: TextPromptDialogProps): JSX.Elem
                             }}
                         />
                     </Form.Item>
+                    <Form.Item label='Output'>
+                        <Radio.Group
+                            aria-label='Output'
+                            value={output}
+                            disabled={busy || adding}
+                            onChange={(event) => {
+                                setOutput(event.target.value);
+                                setMatches(null);
+                                setError('');
+                            }}
+                        >
+                            <Radio value='mask'>Mask</Radio>
+                            <Radio value='polygon'>Polygon</Radio>
+                        </Radio.Group>
+                    </Form.Item>
                     <Form.Item label='CVAT label' htmlFor='sam-text-label'>
                         <Select
                             id='sam-text-label'
                             placeholder='Choose a label'
-                            options={labels.map((label) => ({ value: label.id, label: label.name }))}
+                            options={compatibleLabels.map((label) => ({ value: label.id, label: label.name }))}
                             value={labelId}
-                            disabled={adding}
-                            onChange={setLabelId}
+                            disabled={adding || !compatibleLabels.length}
+                            onChange={setSelectedLabel}
                         />
                     </Form.Item>
+                    {!compatibleLabels.length && (
+                        <Alert type='info' message={`Add a ${output === 'polygon' ? 'Polygon' : 'Mask'} or Any label to this job.`} />
+                    )}
                     {matches && (
                         <p role='status'>
-                            {matches.length === 0 ? 'No matching objects found.' :
-                                `Found ${matches.length} ${matches.length === 1 ? 'mask' : 'masks'}.`}
+                            {shapeCount ? `Found ${shapeCount} ${shapeName}.` : `No ${output}s to add.`}
                         </p>
                     )}
                 </Form>

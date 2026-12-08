@@ -2,7 +2,7 @@
 
 ## Segment with a text prompt
 
-With SAM 3.1 deployed, open the job at the frame you want to annotate and select **Menu → Segment with text…**. Enter a short description such as `red bicycle`, choose a CVAT label of type Mask or Any, and click **Find masks**. **Add masks** creates one mask shape for each match on the current frame. Use Ctrl+S to save, then select any mask to propagate it like a mask drawn with point prompts.
+With SAM 3.1 deployed, open the job at the frame you want to annotate and select **Menu → Segment with text…**. Enter a short description such as `red bicycle`, choose **Mask** or **Polygon** output, and select a compatible CVAT label. Labels of type Any work with either output. Find the matches and add them to the current frame, then use Ctrl+S to save. Polygons use the largest outer contour of each match. Use masks to preserve holes and disconnected regions.
 
 
 ## Retained-frame integrity fix (2026-11-13)
