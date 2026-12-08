@@ -147,7 +147,7 @@ Open `http://localhost:8080` (or `http://YOUR_HOST:8080`) and log in. The `cvat_
 
 ### Approved accounts only
 
-The helper always includes `docker-compose.cvat-accounts.yml`. It mounts `deployment/cvat_accounts` read-only and selects settings that extend CVAT's production settings. Public REST registration is denied explicitly; allauth signup is also closed. Existing login, password changes/reset, and administrator account creation remain available. The registration page may still appear in the UI, but it cannot create an account. This policy applies to the supported BASIC-auth deployment, not a custom SSO/LDAP configuration.
+The helper always includes `docker-compose.cvat-accounts.yml`. It mounts `deployment/cvat_accounts` read-only at `/opt/cvat/cvat_accounts` and selects settings that extend CVAT's production settings. CVAT v2.78.0 adds `/opt/cvat` to the Python import path used by `django-admin`. The account package must be readable by the container's Django user (UID 1000). Public REST registration is denied explicitly; allauth signup is also closed. Existing login, password changes/reset, and administrator account creation remain available. The registration page may still appear in the UI, but it cannot create an account. This policy applies to the supported BASIC-auth deployment, not a custom SSO/LDAP configuration.
 
 Create the initial administrator with `createsuperuser` above. Then use `https://YOUR_HOST/admin/` (or HTTP through the SSH tunnel during setup):
 
@@ -165,6 +165,17 @@ For an existing installation, review existing users in Django Admin and deactiva
 ```
 
 Use `./scripts/compose.sh --https cvat ...` on HTTPS installations. No image rebuild is needed. Keep the mounted package present; a missing package must prevent startup, not silently restore open signup. If you already customize `DJANGO_SETTINGS_MODULE`, integrate and verify this policy with your custom settings before deployment.
+
+If `cvat_server` restarts with `ModuleNotFoundError: No module named 'cvat_accounts'`, update the deployment checkout to a revision that mounts the package at `/opt/cvat/cvat_accounts`. Run this import check, then recreate only the CVAT server. The database and annotations stay on their existing volumes.
+
+```bash
+./scripts/compose.sh cvat run --rm --no-deps --entrypoint python cvat_server \
+  -P -c 'import cvat_accounts; print(cvat_accounts.__file__)'
+./scripts/compose.sh cvat up -d --no-deps --force-recreate cvat_server
+./scripts/compose.sh cvat logs --tail 50 cvat_server
+```
+
+The import check should print `/opt/cvat/cvat_accounts/__init__.py`. Use the `--https` flag before `cvat` when your deployment uses HTTPS.
 
 Before onboarding, verify on the target installation:
 
@@ -387,6 +398,7 @@ Use the actual CVAT URL (including HTTPS) and real job ID. Run the CLI on the de
 |---|---|
 | Docker cannot access GPU | Fix the driver/toolkit until the container `nvidia-smi` test works. |
 | `cvat_cvat` not found | Start CVAT through the helper first; keep project name `cvat`. |
+| `cvat_server` cannot import `cvat_accounts` | Verify the bind mount and recreate the server. See [Approved accounts only](#approved-accounts-only). |
 | Custom UI image missing | Complete `plugin/build_ui.sh`; the UI is intentionally never pulled. |
 | Build says wrong/no CVAT tag | Check v2.78.0 and run as the checkout owner; avoid `sudo` Git ownership issues. |
 | SAM restarts/unhealthy | Inspect logs; check weights, GPU access, VRAM and free RAM/disk. |
