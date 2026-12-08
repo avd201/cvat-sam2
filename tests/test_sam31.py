@@ -31,25 +31,93 @@ def backend():
     return adapter
 
 
-def test_image_prompts_preserve_click_labels_and_normalize_box_corners(backend):
+def _outputs(*objects):
+    ids, masks, scores = zip(*objects) if objects else ((), (), ())
+    return 0, {"out_obj_ids": ids, "out_binary_masks": masks, "out_probs": scores}
+
+
+def test_click_prompts_preserve_labels_and_normalize_non_square_frame(backend):
     mask = np.ones((30, 60), dtype=bool)
-    backend._model.add_prompt.return_value = (0, {"out_binary_masks": [mask], "out_probs": [1.0]})
+    backend._model.add_prompt.return_value = _outputs((1, mask, 1.0))
     result = backend.interact(
         "frame-key", lambda: np.zeros((30, 60, 3), np.uint8),
-        [[30, 15]], [[12, 6]], [0, 0, 60, 30],
+        [[30, 15]], [[12, 6]], None,
     )
     args = backend._model.add_prompt.call_args.kwargs
     assert args["obj_id"] == 1 and args["frame_idx"] == 0
-    np.testing.assert_allclose(args["points"], [[0, 0], [1, 1], [0.5, 0.5], [0.2, 0.2]])
-    np.testing.assert_array_equal(args["point_labels"], [2, 3, 1, 0])
+    np.testing.assert_allclose(args["points"], [[0.5, 0.5], [0.2, 0.2]])
+    np.testing.assert_array_equal(args["point_labels"], [1, 0])
     np.testing.assert_array_equal(result.mask, mask)
+
+
+def test_box_uses_native_detector_and_clicks_refine_the_matching_object(backend):
+    other = np.zeros((30, 60), dtype=bool)
+    other[3:28, 9:28] = True
+    seed = np.zeros_like(other)
+    seed[3:28, 28:51] = True
+    refined = seed.copy()
+    refined[3:7] = False
+    backend._model.add_prompt.side_effect = [
+        _outputs((3, other, 0.99), (17, seed, 0.8)),
+        _outputs((3, other, 0.99), (17, refined, 0.9)),
+    ]
+    result = backend.interact(
+        "frame-key", lambda: np.zeros((30, 60, 3), np.uint8),
+        [[36, 15]], [[12, 6]], [9, 3, 51, 27],
+    )
+    detect, refine = backend._model.add_prompt.call_args_list
+    np.testing.assert_allclose(detect.kwargs["boxes_xywh"], [[0.15, 0.1, 0.7, 0.8]])
+    assert detect.kwargs["box_labels"] == [1] and "points" not in detect.kwargs
+    assert detect.args[0] is refine.args[0]
+    assert refine.kwargs["obj_id"] == 17 and "boxes_xywh" not in refine.kwargs
+    np.testing.assert_allclose(refine.kwargs["points"], [[0.6, 0.5], [0.2, 0.2]])
+    np.testing.assert_array_equal(refine.kwargs["point_labels"], [1, 0])
+    np.testing.assert_array_equal(result.mask, refined)
+
+
+def test_box_only_selects_overlapping_result(backend):
+    other = np.zeros((30, 60), dtype=bool)
+    other[:, 40:] = True
+    seed = np.zeros_like(other)
+    seed[2:16, 4:20] = True
+    backend._model.add_prompt.return_value = _outputs((3, other, 0.99), (9, seed, 0.75))
+    result = backend.interact(
+        "frame-key", lambda: np.zeros((30, 60, 3), np.uint8),
+        [], [], [4, 2, 20, 16],
+    )
+    np.testing.assert_array_equal(result.mask, seed)
+    backend._model.add_prompt.assert_called_once()
+
+
+def test_clicks_still_work_when_box_detector_returns_no_match(backend):
+    mask = np.ones((30, 60), dtype=bool)
+    backend._model.add_prompt.side_effect = [_outputs(), _outputs((1, mask, 1.0))]
+    result = backend.interact(
+        "frame-key", lambda: np.zeros((30, 60, 3), np.uint8),
+        [[30, 15]], [], [9, 3, 51, 27],
+    )
+    backend._model.reset_state.assert_called_once_with(backend._model.init_state.return_value)
+    assert backend._model.add_prompt.call_args.kwargs["obj_id"] == 1
+    np.testing.assert_array_equal(result.mask, mask)
+
+
+def test_empty_refinement_keeps_a_box_seed_that_matches_clicks(backend):
+    seed = np.zeros((30, 60), dtype=bool)
+    seed[4:25, 22:43] = True
+    backend._model.add_prompt.side_effect = [_outputs((9, seed, 0.8)), _outputs()]
+    result = backend.interact(
+        "frame-key", lambda: np.zeros((30, 60, 3), np.uint8),
+        [[30, 15]], [[12, 6]], [19, 3, 46, 27],
+    )
+    np.testing.assert_array_equal(result.mask, seed)
+    backend._model.reset_state.assert_not_called()
 
 
 def test_text_returns_multiple_nonempty_masks_in_score_order(backend):
     mask = np.array([[True, False], [True, True]])
-    backend._model.add_prompt.return_value = (0, {
-        "out_binary_masks": [mask, ~mask, np.zeros_like(mask)], "out_probs": [0.7, 0.9, 0.95],
-    })
+    backend._model.add_prompt.return_value = _outputs(
+        (0, mask, 0.7), (1, ~mask, 0.9), (2, np.zeros_like(mask), 0.95),
+    )
     results = backend.interact_text(lambda: np.zeros((2, 2, 3), np.uint8), "red bicycle")
     assert backend._model.add_prompt.call_args.kwargs == {"frame_idx": 0, "text_str": "red bicycle"}
     assert [match.score for match in results] == [0.9, 0.7]

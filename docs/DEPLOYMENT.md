@@ -264,6 +264,8 @@ On an existing installation, rebuild and recreate the CVAT UI once to add the te
 ./scripts/compose.sh cvat up -d --no-deps cvat_ui
 ```
 
+In a CVAT job, open the top-left **Menu → Segment with text…**. Enter a short description, select a Mask or Any label, and click **Find masks**. Use **Add masks** to place the results on the current frame. The **AI Tools → Interactors** panel provides the click and box workflow through the local service. The Nuclio interactor's display name is independent of the backend reported by `/healthz`.
+
 Use `--https` before the project name in both Compose commands on HTTPS deployments. Switching back to SAM 2.1 uses `SEG_BACKEND=sam2` and a rebuild of the SAM service with the SAM 2.1 checkpoint present.
 
 ### Upgrade an existing installation to private Nuclio invocation
