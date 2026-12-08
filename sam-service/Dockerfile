@@ -4,7 +4,11 @@ COPY sam2common /srv/sam2common
 COPY sam-service/app /srv/app
 
 FROM pytorch/pytorch:2.10.0-cuda12.8-cudnn9-runtime AS sam3.1
-RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
+# The base image uses externally managed Ubuntu Python. Reuse its CUDA-enabled torch in the venv.
+RUN apt-get update && apt-get install -y --no-install-recommends git python3-venv \
+    && rm -rf /var/lib/apt/lists/* \
+    && python3 -m venv --system-site-packages /opt/sam31-venv
+ENV PATH="/opt/sam31-venv/bin:${PATH}"
 ARG SAM31_COMMIT=31cb7e624e4fe95301b1be1d4e809111593d2e45
 WORKDIR /srv
 COPY sam-service/requirements.txt sam-service/constraints-sam3.1.txt* ./
@@ -12,9 +16,9 @@ COPY sam-service/requirements.txt sam-service/constraints-sam3.1.txt* ./
 RUN C=""; \
     if [ -f constraints-sam3.1.txt ]; then C="-c constraints-sam3.1.txt"; \
     else echo "WARNING: sam-service/constraints-sam3.1.txt not found (scripts/freeze_service_deps.sh)"; fi; \
-    pip install --no-cache-dir $C -r requirements.txt "setuptools<82" einops psutil pycocotools scipy \
+    python -m pip install --no-cache-dir $C -r requirements.txt "setuptools<82" einops psutil pycocotools scipy \
     "git+https://github.com/facebookresearch/sam3.git@${SAM31_COMMIT}" \
-    && python -c "from sam3.model_builder import build_sam3_multiplex_video_predictor"
+    && python -c "from sam3.model_builder import build_sam3_multiplex_video_predictor; import torch; assert torch.version.cuda, 'CUDA PyTorch is required'"
 
 COPY --from=app-files /srv /srv
 ENV SEG_BACKEND=sam3.1 SAM31_CHECKPOINT=/checkpoints/sam3.1_multiplex.pt DEVICE=cuda
