@@ -1,6 +1,7 @@
 .env
 .venv/
 .venv-accounts/
+.venv-hf/
 __pycache__/
 .pytest_cache/
 *.py[cod]

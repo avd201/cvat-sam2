@@ -235,16 +235,27 @@ The Nuclio dashboard **must remain private**: it can invoke functions and has Do
 
 The `SEG_BACKEND` setting in `.env` selects the model at build and deployment time. The default `sam2` uses SAM 2.1 Hiera-Large. Set `SEG_BACKEND=sam3.1` for SAM 3.1 Object Multiplex. The SAM 3.1 image uses PyTorch 2.10 and CUDA 12.8 and requires an NVIDIA driver compatible with CUDA 12.8 and a GPU with native BF16 support.
 
-Request access to the Meta checkpoint and install the Hugging Face CLI on the host. Run these commands from the project root.
+Request access to Meta's SAM 3.1 checkpoint on Hugging Face. Once approved, use a read token from the same account. [SAM 3.1 checkpoint](https://huggingface.co/facebook/sam3.1)
+
+Install the Hugging Face CLI in a Python virtual environment from the project root. Run these commands as your regular user.
 
 ```sh
-hf auth login
-hf download facebook/sam3.1 sam3.1_multiplex.pt --local-dir ./checkpoints
+python3 -m venv .venv-hf
+.venv-hf/bin/python -m pip install -U huggingface_hub
+.venv-hf/bin/hf auth login
+.venv-hf/bin/hf download facebook/sam3.1 sam3.1_multiplex.pt --local-dir ./checkpoints
+```
+
+If the host lacks Python's `venv` support, download the checkpoint on a machine where you can run `hf` and copy `sam3.1_multiplex.pt` into `./checkpoints` on the deployment host.
+
+With the checkpoint in place, build and start SAM.
+
+```sh
 ./scripts/compose.sh sam2 up -d --build
 curl -fsS http://127.0.0.1:8000/healthz | python3 -m json.tool
 ```
 
-The health response should contain `backend: sam3.1`, `text_prompts: true`, and `model_loads: 1`. The weights are mounted read-only from `./checkpoints`. [SAM 3.1 checkpoint](https://huggingface.co/facebook/sam3.1)
+The health response should contain `backend: sam3.1`, `text_prompts: true`, and `model_loads: 1`. The weights are mounted read-only from `./checkpoints`.
 
 On an existing installation, rebuild and recreate the CVAT UI once to add the text dialog.
 
