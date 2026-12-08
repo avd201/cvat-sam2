@@ -1,10 +1,11 @@
 """Exercise the SAM 3.1 adapter against the pinned predictor's shapes and call contract."""
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 import sys
 import threading
+import weakref
 
 import numpy as np
 import pytest
@@ -164,3 +165,71 @@ def test_mask_tracking_seeds_multiple_objects_and_closes_tracker_on_cancel(backe
     assert [call.args[1] for call in model._prepare_backbone_feats.call_args_list] == [1, 2]
     assert backend.stats.frames_propagated == 2
     assert closed == [True]
+
+
+@pytest.mark.parametrize("outcome", ["complete", "cancel", "close", "error"])
+def test_propagation_releases_run_state_before_trimming_cuda_cache(backend, outcome):
+    class RunTensor:
+        pass
+
+    tensors = []
+
+    def allocate():
+        tensor = RunTensor()
+        tensor.cycle = tensor
+        tensors.append(weakref.ref(tensor))
+        return tensor
+
+    events = []
+
+    @contextmanager
+    def autocast():
+        try:
+            yield
+        finally:
+            events.append("autocast exited")
+
+    feature_cache = {"feature": allocate()}
+    state = {"feature_cache": feature_cache, "orig_height": 2, "orig_width": 3, "num_frames": 2}
+    tracker_state = {"memory": allocate(), "cached_features": feature_cache}
+    backend._device = "cuda"
+    backend._autocast = autocast
+    backend._model.init_state.return_value = state
+    backend._model.tracker.init_state.return_value = tracker_state
+    mask = np.ones((2, 3), dtype=bool)
+    logits = mask[None, None].astype(float).view(CpuLogits)
+
+    def track(*args, **kwargs):
+        try:
+            yield 0, [1], allocate(), logits, allocate()
+            if outcome == "error":
+                raise RuntimeError("tracker failed")
+            yield 1, [1], allocate(), logits, allocate()
+        finally:
+            events.append("tracker closed")
+
+    def empty_cache():
+        assert events == ["tracker closed", "autocast exited"]
+        assert not state and not tracker_state and not feature_cache
+        assert all(ref() is None for ref in tensors)
+        assert backend._lock.locked()
+
+    backend._model.tracker.propagate_in_video.side_effect = track
+    backend._torch.cuda = Mock(memory_allocated=Mock(return_value=0), memory_reserved=Mock(return_value=0),
+                              max_memory_allocated=Mock(return_value=0), empty_cache=Mock(side_effect=empty_cache))
+    cancel = threading.Event()
+    stream = backend.propagate("frames", 0, mask, cancel)
+    first, _ = next(stream)
+    assert first == 0
+    if outcome == "close":
+        stream.close()
+    elif outcome == "cancel":
+        cancel.set()
+        assert list(stream) == []
+    elif outcome == "error":
+        with pytest.raises(RuntimeError, match="tracker failed"):
+            next(stream)
+    else:
+        assert [frame for frame, _ in stream] == [1]
+    backend._torch.cuda.empty_cache.assert_called_once()
+    assert not backend._lock.locked()

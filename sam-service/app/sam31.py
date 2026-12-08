@@ -1,6 +1,7 @@
 """SAM 3.1 Object Multiplex backend for frame interaction and mask tracking."""
 from __future__ import annotations
 
+import gc
 import logging
 import threading
 from contextlib import closing
@@ -133,51 +134,69 @@ class Sam31Backend(TorchBackend):
         }
 
     def propagate(self, frames_dir, prompt_index, prompt_mask, cancel):
-        for frame, _, mask in self.propagate_multi(frames_dir, prompt_index, {1: prompt_mask}, cancel):
-            yield frame, mask
+        with closing(self.propagate_multi(frames_dir, prompt_index, {1: prompt_mask}, cancel)) as stream:
+            for frame, _, mask in stream:
+                yield frame, mask
 
     def propagate_multi(self, frames_dir, prompt_index, prompts, cancel):
-        with self._lock, self._torch.inference_mode(), self._autocast():
+        torch = self._torch
+        with self._lock:
             if cancel.is_set():
                 return
             self.stats.propagations_run += 1
             start_mib = self._begin_run()
-            state = None
+            state = tracker_state = prediction = None
             try:
-                state = self._model.init_state(
-                    resource_path=frames_dir, offload_video_to_cpu=True, async_loading_frames=False,
-                )
-                # The pinned predictor's public add_mask endpoint does not accept multiplex masks.
-                # Seed the shared tracker directly with the original CVAT masks and load each
-                # frame's shared backbone features before asking the tracker for that frame.
-                tracker = self._model.tracker
-                tracker_state = tracker.init_state(
-                    cached_features=state["feature_cache"],
-                    video_height=state["orig_height"],
-                    video_width=state["orig_width"],
-                    num_frames=state["num_frames"],
-                )
-                self._model._prepare_backbone_feats(state, prompt_index, reverse=False)
-                tracker.add_new_masks(
-                    tracker_state, frame_idx=prompt_index, obj_ids=list(prompts),
-                    masks=self._torch.from_numpy(np.stack(list(prompts.values()))), add_mask_to_memory=True,
-                )
-                tracker.propagate_in_video_preflight(tracker_state, run_mem_encoder=True)
-                with closing(tracker.propagate_in_video(
-                    tracker_state, start_frame_idx=prompt_index, max_frame_num_to_track=None,
-                    reverse=False, tqdm_disable=True,
-                )) as stream:
-                    for frame in range(prompt_index, state["num_frames"]):
-                        if cancel.is_set():
-                            return
-                        if frame != prompt_index:
-                            self._model._prepare_backbone_feats(state, frame, reverse=False)
-                        index, obj_ids, _, logits, _ = next(stream)
-                        if index != frame:
-                            raise RuntimeError(f"SAM 3.1 returned frame {index}; expected {frame}")
-                        masks = (logits[:, 0] > 0).cpu().numpy()
-                        self.stats.frames_propagated += 1
-                        for obj_id, mask in zip(obj_ids, masks, strict=True):
-                            yield frame, obj_id, mask
+                with torch.inference_mode(), self._autocast():
+                    state = self._model.init_state(
+                        resource_path=frames_dir, offload_video_to_cpu=True, async_loading_frames=False,
+                    )
+                    # The pinned predictor's public add_mask endpoint does not accept multiplex masks.
+                    # Seed the shared tracker directly with the original CVAT masks and load each
+                    # frame's shared backbone features before asking the tracker for that frame.
+                    tracker = self._model.tracker
+                    tracker_state = tracker.init_state(
+                        cached_features=state["feature_cache"],
+                        video_height=state["orig_height"],
+                        video_width=state["orig_width"],
+                        num_frames=state["num_frames"],
+                    )
+                    self._model._prepare_backbone_feats(state, prompt_index, reverse=False)
+                    tracker.add_new_masks(
+                        tracker_state, frame_idx=prompt_index, obj_ids=list(prompts),
+                        masks=torch.from_numpy(np.stack(list(prompts.values()))), add_mask_to_memory=True,
+                    )
+                    tracker.propagate_in_video_preflight(tracker_state, run_mem_encoder=True)
+                    with closing(tracker.propagate_in_video(
+                        tracker_state, start_frame_idx=prompt_index, max_frame_num_to_track=None,
+                        reverse=False, tqdm_disable=True,
+                    )) as stream:
+                        for frame in range(prompt_index, state["num_frames"]):
+                            if cancel.is_set():
+                                return
+                            if frame != prompt_index:
+                                self._model._prepare_backbone_feats(state, frame, reverse=False)
+                            prediction = next(stream)
+                            index, obj_ids = prediction[:2]
+                            if index != frame:
+                                raise RuntimeError(f"SAM 3.1 returned frame {index}; expected {frame}")
+                            masks = (prediction[3][:, 0] > 0).cpu().numpy()
+                            prediction = None
+                            self.stats.frames_propagated += 1
+                            for obj_id, mask in zip(obj_ids, masks, strict=True):
+                                yield frame, obj_id, mask
             finally:
                 self._end_run(state, len(prompts), start_mib)
+                # Release this run's tensors and the autocast cache before returning unused
+                # allocator blocks to CUDA. Keep the model lock until cleanup finishes.
+                del prediction
+                if tracker_state is not None:
+                    tracker_state.clear()
+                if state is not None:
+                    state["feature_cache"].clear()
+                    state.clear()
+                if self._device.startswith("cuda"):
+                    gc.collect()
+                    torch.cuda.empty_cache()
+                    log.info("SAM 3.1 after propagation cleanup: allocated=%.0f MiB reserved=%.0f MiB",
+                             torch.cuda.memory_allocated() / 2**20, torch.cuda.memory_reserved() / 2**20)
