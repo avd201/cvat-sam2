@@ -6,7 +6,8 @@ services:
     volumes:
       - type: bind
         source: ${CVAT_SAM2_ROOT:?Use scripts/compose.sh}/deployment/cvat_accounts
-        target: /home/django/cvat_accounts
+        # v2.78.0 adds /opt/cvat to the venv's import path for django-admin and the server.
+        target: /opt/cvat/cvat_accounts
         read_only: true
         bind:
           create_host_path: false

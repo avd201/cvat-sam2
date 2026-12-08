@@ -93,7 +93,7 @@ def test_actual_cvat_configuration(deployment, https):
     assert str(services['cvat_server']['environment']['CVAT_SERVERLESS']) == '1'
     assert services['cvat_server']['environment']['DJANGO_SETTINGS_MODULE'] == 'cvat_accounts.settings'
     accounts = next(v for v in services['cvat_server']['volumes']
-                    if v['target'] == '/home/django/cvat_accounts')
+                    if v['target'] == '/opt/cvat/cvat_accounts')
     assert accounts['source'] == str(deployment[0] / 'deployment/cvat_accounts')
     assert accounts['read_only'] is True
     assert accounts['bind'].get('create_host_path', False) is False
