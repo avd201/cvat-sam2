@@ -2,6 +2,6 @@
 # A stock image pull cannot replace this image; build it locally before starting CVAT.
 services:
   cvat_ui:
-    image: cvat/ui:sam2-v2.78.0-2026-12-07.1-sam3.1
+    image: cvat/ui:sam2-v2.78.0-2026-12-07.2-sam3.1
     pull_policy: never
 

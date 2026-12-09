@@ -370,9 +370,11 @@ const builder: ComponentBuilder = ({
         const job = annotation.job.instance;
         if (!job) return;
         const { number: frame } = annotation.player.frame;
-        const labels = job.labels.filter((label) => label.type === LabelType.ANY || label.type === LabelType.MASK);
+        const labels = job.labels.filter((label) => (
+            label.type === LabelType.ANY || label.type === LabelType.MASK || label.type === LabelType.POLYGON
+        ));
         if (!labels.length) {
-            Modal.info({ title: 'Segment with text', content: 'This job needs a mask or unrestricted label.' });
+            Modal.info({ title: 'Segment with text', content: 'This job needs a Mask, Polygon, or Any label.' });
             return;
         }
         show(
@@ -381,16 +383,16 @@ const builder: ComponentBuilder = ({
                 frame={frame}
                 org={organizations.current?.slug ?? ''}
                 labels={labels}
-                addMasks={async (matches, labelId) => {
+                addShapes={async (matches, labelId) => {
                     const current = store.getState().annotation;
                     if (current.job.instance !== job || current.player.frame.number !== frame) {
                         throw new Error('The active job or frame changed. Reopen the text prompt on the current frame.');
                     }
                     const label = labels.find((candidate) => candidate.id === labelId);
-                    if (!label) throw new Error('Choose a mask label.');
-                    const states = matches.map(({ points, score }) => new ObjectState({
+                    if (!label) throw new Error('Choose a CVAT label.');
+                    const states = matches.map(({ points, score, type }) => new ObjectState({
                         objectType: ObjectType.SHAPE,
-                        shapeType: ShapeType.MASK,
+                        shapeType: type === 'polygon' ? ShapeType.POLYGON : ShapeType.MASK,
                         source: Source.SEMI_AUTO,
                         label,
                         frame,

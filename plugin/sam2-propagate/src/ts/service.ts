@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 import {
-    Message, NdjsonParser, PropagateBody, SERVICE_PATH, errorText,
+    Message, NdjsonParser, OutputKind, PropagateBody, SERVICE_PATH, errorText,
 } from './plan';
 
 export class ServiceError extends Error {}
@@ -133,7 +133,7 @@ export async function runPropagationMulti(
 const TEXT_PROMPT_PATH = '/sam2/v1/interact-job';
 
 export interface TextPromptMatch {
-    type: 'mask';
+    type: OutputKind;
     points: number[];
     score: number;
 }
@@ -145,7 +145,7 @@ export async function promptCapabilities(signal: AbortSignal): Promise<boolean> 
 }
 
 export async function runTextPrompt(
-    body: { job_id: number; frame: number; org: string; text_prompt: string },
+    body: { job_id: number; frame: number; org: string; text_prompt: string; output: OutputKind },
     signal: AbortSignal,
 ): Promise<TextPromptMatch[]> {
     const response = await fetch(TEXT_PROMPT_PATH, {
@@ -156,6 +156,9 @@ export async function runTextPrompt(
         signal,
     });
     if (!response.ok) throw new ServiceError(errorText(response.status, await response.text()));
-    const { shapes } = await response.json();
+    const { output = 'mask', shapes } = await response.json();
+    if (output !== body.output || !Array.isArray(shapes) || shapes.some((shape) => shape?.type !== output)) {
+        throw new ServiceError(`The SAM service returned a different shape format. Rebuild it to use ${body.output} output.`);
+    }
     return shapes;
 }

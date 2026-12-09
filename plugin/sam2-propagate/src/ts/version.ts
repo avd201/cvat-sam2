@@ -1,1 +1,1 @@
-export const PLUGIN_VERSION = '2026-11-13.1-retained-interpolation';
+export const PLUGIN_VERSION = '2026-12-07.2-sam3.1';

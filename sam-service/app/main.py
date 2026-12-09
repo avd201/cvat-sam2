@@ -18,6 +18,7 @@ import tempfile
 import threading
 import time
 from contextlib import asynccontextmanager, contextmanager
+from typing import Literal
 
 import numpy as np
 from concurrent.futures import ThreadPoolExecutor
@@ -105,6 +106,7 @@ class TextJobRequest(BaseModel):
     frame: int = Field(ge=0)
     org: str = ""
     text_prompt: str = Field(max_length=256)
+    output: Literal["mask", "polygon"] = "mask"
 
 
 @app.get("/healthz")
@@ -154,14 +156,15 @@ def _text_prompt(text: str, backend: SegmentationBackend) -> str:
     return prompt
 
 
-def _text_shapes(backend, get_image, text):
+def _text_shapes(backend, get_image, text, output: Literal["mask", "polygon"] = "mask"):
     with _inference_errors(backend):
         results = backend.interact_text(get_image, text)
+    encode = mask_to_polygon if output == "polygon" else mask_to_cvat_points
     shapes = []
     for result in results:
-        points = mask_to_cvat_points(result.mask)
+        points = encode(result.mask)
         if points is not None:
-            shapes.append({"type": "mask", "points": points, "attributes": [], "score": result.score})
+            shapes.append({"type": output, "points": points, "attributes": [], "score": result.score})
     return shapes
 
 
@@ -233,7 +236,7 @@ def interact_job(req: TextJobRequest, request: Request):
         raise HTTPException(e.status, str(e))
     except OSError:
         raise HTTPException(502, "Could not decode the frame returned by CVAT")
-    return {"shapes": _text_shapes(backend, lambda: rgb, prompt)}
+    return {"output": req.output, "shapes": _text_shapes(backend, lambda: rgb, prompt, req.output)}
 
 
 class PropagateMeta(BaseModel):

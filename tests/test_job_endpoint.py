@@ -434,10 +434,40 @@ def test_text_prompt_uses_job_access_and_returns_each_mask(setup, monkeypatch):
     result = client.post("/v1/interact-job", json=text_body(), headers={"Cookie": "sessionid=abc"})
     assert result.status_code == 200
     assert cvat.calls == [("auth", "sessionid=abc"), ("job", 7, "my-org"), ("frame", 5)]
+    assert result.json()["output"] == "mask"
     left, right = result.json()["shapes"]
+    assert left["type"] == right["type"] == "mask"
     assert left["score"] == 0.9 and right["score"] == 0.8
     assert cvat_points_to_mask(left["points"], H, W)[1, 2]
     assert cvat_points_to_mask(right["points"], H, W)[1, W - 3]
+
+
+def test_text_prompt_returns_polygon_shapes(setup, monkeypatch):
+    from app.backends import InteractResult
+    from sam2common.polygon import polygon_to_mask
+
+    client, backend, _ = setup
+    mask = np.zeros((H, W), dtype=bool)
+    mask[6:18, 8:20] = True
+    tiny = np.zeros_like(mask)
+    tiny[2, 2] = True
+    monkeypatch.setattr(backend, "supports_text", True)
+    monkeypatch.setattr(backend, "interact_text", lambda *_: [
+        InteractResult(mask, 0.8), InteractResult(tiny, 0.75),
+    ])
+
+    response = client.post("/v1/interact-job", json=text_body(output="polygon"))
+    assert response.status_code == 200
+    assert response.json()["output"] == "polygon"
+    [shape] = response.json()["shapes"]
+    assert shape["type"] == "polygon" and shape["score"] == 0.8
+    np.testing.assert_array_equal(polygon_to_mask(shape["points"], H, W), mask)
+
+
+def test_unknown_text_output_is_rejected_before_fetching_frames(setup):
+    client, _, cvat = setup
+    assert client.post("/v1/interact-job", json=text_body(output="rectangle")).status_code == 422
+    assert cvat.calls == []
 
 
 def test_text_prompt_refuses_unauthenticated_caller_and_unavailable_model(setup):

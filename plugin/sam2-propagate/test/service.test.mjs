@@ -112,3 +112,31 @@ test('a service that did not apply the ROI (older build, or a different count) i
         await assert.rejects(svc.runPropagation(roiBody, () => {}, new AbortController().signal), /did not apply it; the service is outdated/);
     }
 });
+
+const textRequest = { job_id: 1, frame: 2, org: '', text_prompt: 'cow', output: 'polygon' };
+
+test('text segmentation sends the selected format and returns polygon matches', { skip: skipReason ?? false }, async () => {
+    const polygon = { type: 'polygon', points: [0, 0, 6, 0, 6, 6, 0, 6], score: 0.9 };
+    globalThis.fetch = async (path, options) => {
+        assert.equal(path, '/sam2/v1/interact-job');
+        assert.equal(options.credentials, 'same-origin');
+        assert.deepEqual(JSON.parse(options.body), textRequest);
+        return Response.json({ output: 'polygon', shapes: [polygon] });
+    };
+    assert.deepEqual(await svc.runTextPrompt(textRequest, new AbortController().signal), [polygon]);
+});
+
+test('text segmentation accepts mask output from an older SAM service', { skip: skipReason ?? false }, async () => {
+    const mask = { type: 'mask', points: [0, 49, 0, 0, 6, 6], score: 0.9 };
+    globalThis.fetch = async () => Response.json({ shapes: [mask] });
+    const output = await svc.runTextPrompt({ ...textRequest, output: 'mask' }, new AbortController().signal);
+    assert.deepEqual(output, [mask]);
+});
+
+test('text segmentation reports a stale service even when it returns no matches', { skip: skipReason ?? false }, async () => {
+    globalThis.fetch = async () => Response.json({ shapes: [] });
+    await assert.rejects(
+        svc.runTextPrompt(textRequest, new AbortController().signal),
+        /Rebuild it to use polygon output/,
+    );
+});

@@ -45,37 +45,92 @@ class Sam31Backend(TorchBackend):
             self.stats.requests_served += 1
             image = get_image()
             height, width = image.shape[:2]
-            points = [*pos_points, *neg_points]
-            labels = [1] * len(pos_points) + [0] * len(neg_points)
-            if box is not None:
-                # The tracker prompt encoder uses labels 2 and 3 for the box corners.
-                points = [box[:2], box[2:], *points]
-                labels = [2, 3, *labels]
+            points = np.asarray([*pos_points, *neg_points], dtype=np.float32).reshape(-1, 2)
+            if not np.isfinite(points).all():
+                raise ValueError("Point coordinates must be finite")
+            labels = np.asarray([1] * len(pos_points) + [0] * len(neg_points), dtype=np.int32)
+            pixels = np.clip(points, 0, [width - 1, height - 1]).astype(int)
+            xs, ys = pixels.T
             state = self._model.init_state(resource_path=[Image.fromarray(image)])
-            _, outputs = self._model.add_prompt(
-                state, frame_idx=0, obj_id=1,
-                points=self._torch.tensor(points, dtype=self._torch.float32) / self._torch.tensor([width, height]),
-                point_labels=self._torch.tensor(labels, dtype=self._torch.int32),
-            )
-            matches = self._results(outputs)
-            return matches[0] if matches else InteractResult(np.zeros((height, width), dtype=bool), 0.0)
+
+            if box is not None:
+                # SAM 3.1 treats a box as a detector prompt, then refines the selected object with clicks.
+                match = self._box_match(state, box, width, height, xs, ys, labels)
+                if match is not None:
+                    obj_id, seed = match
+                    if not len(points):
+                        return seed
+                    refined = self._point_result(state, obj_id, points / [width, height], labels)
+                    if refined is not None and np.all(refined.mask[ys, xs] == labels):
+                        return refined
+                    if np.all(seed.mask[ys, xs] == labels):
+                        return seed
+                    if refined is not None:
+                        return refined
+                if pos_points:
+                    self._model.reset_state(state)
+
+            if pos_points:
+                result = self._point_result(state, 1, points / [width, height], labels)
+                if result is not None:
+                    return result
+
+            log.info("SAM 3.1 returned no visual mask: box=%s positive_points=%d negative_points=%d",
+                     box is not None, len(pos_points), len(neg_points))
+            return InteractResult(np.zeros((height, width), dtype=bool), 0.0)
+
+    def _box_match(self, state, box, width, height, xs, ys, labels):
+        if not np.isfinite(box).all():
+            raise ValueError("Box coordinates must be finite")
+        x1, y1, x2, y2 = np.clip(box, 0, [width, height, width, height])
+        if x2 <= x1 or y2 <= y1:
+            raise ValueError("Box must have positive width and height within the image")
+        _, outputs = self._model.add_prompt(
+            state, frame_idx=0,
+            boxes_xywh=[[x1 / width, y1 / height, (x2 - x1) / width, (y2 - y1) / height]],
+            box_labels=[1],
+        )
+        left, top = int(np.floor(x1)), int(np.floor(y1))
+        right, bottom = int(np.ceil(x2)), int(np.ceil(y2))
+        box_area = (right - left) * (bottom - top)
+        candidates = []
+        for obj_id, result in self._results(outputs).items():
+            intersection = np.count_nonzero(result.mask[top:bottom, left:right])
+            if intersection:
+                agreement = np.count_nonzero(result.mask[ys, xs] == labels)
+                union = box_area + np.count_nonzero(result.mask) - intersection
+                candidates.append(((agreement, intersection / union, result.score), obj_id, result))
+        if not candidates:
+            return None
+        _, obj_id, result = max(candidates, key=lambda candidate: candidate[0])
+        return obj_id, result
+
+    def _point_result(self, state, obj_id, points, labels):
+        _, outputs = self._model.add_prompt(
+            state, frame_idx=0, obj_id=obj_id,
+            points=self._torch.tensor(points, dtype=self._torch.float32),
+            point_labels=self._torch.tensor(labels, dtype=self._torch.int32),
+        )
+        return self._results(outputs).get(obj_id)
 
     def interact_text(self, get_image, prompt):
         with self._lock, self._torch.inference_mode(), self._autocast():
             self.stats.requests_served += 1
             state = self._model.init_state(resource_path=[Image.fromarray(get_image())])
             _, outputs = self._model.add_prompt(state, frame_idx=0, text_str=prompt)
-            return sorted(self._results(outputs), key=lambda result: result.score, reverse=True)
+            return sorted(self._results(outputs).values(), key=lambda result: result.score, reverse=True)
 
     @staticmethod
     def _results(outputs):
         if outputs is None:
-            return []
-        return [
-            InteractResult(mask, float(score))
-            for mask, score in zip(outputs["out_binary_masks"], outputs["out_probs"], strict=True)
+            return {}
+        return {
+            int(obj_id): InteractResult(mask, float(score))
+            for obj_id, mask, score in zip(
+                outputs["out_obj_ids"], outputs["out_binary_masks"], outputs["out_probs"], strict=True,
+            )
             if mask.any()
-        ]
+        }
 
     def propagate(self, frames_dir, prompt_index, prompt_mask, cancel):
         for frame, _, mask in self.propagate_multi(frames_dir, prompt_index, {1: prompt_mask}, cancel):
