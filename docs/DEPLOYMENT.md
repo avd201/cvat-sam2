@@ -145,6 +145,20 @@ docker network inspect cvat_cvat
 
 Open `http://localhost:8080` (or `http://YOUR_HOST:8080`) and log in. The `cvat_cvat` network must exist before starting SAM. Do not change the CVAT Compose project name; the proxy and service depend on that network name.
 
+### CVAT disk usage health check
+
+CVAT reports a failed disk health check when the container's root filesystem reaches the configured usage threshold. The default is 90%. To carry over a custom threshold from the CVAT checkout's Compose override, set `CVAT_HEALTH_DISK_USAGE_MAX` in this project's shared `.env`. Use an integer percentage.
+
+The helper loads an explicit set of Compose files. A plain `docker compose up` from the CVAT checkout can apply its local override while dropping the helper's Nuclio settings. Apply the shared `.env` threshold and Nuclio settings together from the `cvat-sam2` checkout.
+
+```bash
+./scripts/compose.sh cvat up -d --no-deps --force-recreate cvat_server cvat_worker_annotation
+docker exec cvat_server printenv CVAT_HEALTH_DISK_USAGE_MAX CVAT_NUCLIO_INVOKE_METHOD
+docker exec cvat_worker_annotation printenv CVAT_NUCLIO_INVOKE_METHOD
+```
+
+The server should print the chosen threshold and `dashboard`. The annotation worker should print `dashboard`. Add `--https` before `cvat` for HTTPS deployments.
+
 ### Approved accounts only
 
 The helper always includes `docker-compose.cvat-accounts.yml`. It mounts `deployment/cvat_accounts` read-only at `/opt/cvat/cvat_accounts` and selects settings that extend CVAT's production settings. CVAT v2.78.0 adds `/opt/cvat` to the Python import path used by `django-admin`. The account package must be readable by the container's Django user (UID 1000). Public REST registration is denied explicitly; allauth signup is also closed. Existing login, password changes/reset, and administrator account creation remain available. The registration page may still appear in the UI, but it cannot create an account. This policy applies to the supported BASIC-auth deployment, not a custom SSO/LDAP configuration.
@@ -417,6 +431,8 @@ Use the actual CVAT URL (including HTTPS) and real job ID. Run the CLI on the de
 | Custom UI image missing | Complete `plugin/build_ui.sh`; the UI is intentionally never pulled. |
 | Build says wrong/no CVAT tag | Check v2.78.0 and run as the checkout owner; avoid `sudo` Git ownership issues. |
 | SAM restarts/unhealthy | Inspect logs; check weights, GPU access, VRAM and free RAM/disk. |
+| `DiskUsage` exceeds the threshold | Free disk space or use the shared `.env` to apply a custom threshold. See [CVAT disk usage health check](#cvat-disk-usage-health-check). |
+| `host.docker.internal:None` | Recreate CVAT through the helper and verify Nuclio uses dashboard mode. See [CVAT disk usage health check](#cvat-disk-usage-health-check). |
 | Interactor absent | Check Nuclio function state and logs; redeploy proxy after SAM is healthy. |
 | Wrong UI version | Check `plugin/VERSION`, rebuild, recreate UI through the helper, hard-refresh. |
 | `/sam2` returns HTML/404 | Check shared hostname and HTTPS overlays; use the exact configured browser host. |
