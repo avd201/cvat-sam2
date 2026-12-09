@@ -52,6 +52,7 @@ class Sam31Backend(TorchBackend):
             labels = np.asarray([1] * len(pos_points) + [0] * len(neg_points), dtype=np.int32)
             pixels = np.clip(points, 0, [width - 1, height - 1]).astype(int)
             xs, ys = pixels.T
+            relative_points = points / [width, height]
             state = self._model.init_state(resource_path=[Image.fromarray(image)])
 
             if box is not None:
@@ -61,7 +62,7 @@ class Sam31Backend(TorchBackend):
                     obj_id, seed = match
                     if not len(points):
                         return seed
-                    refined = self._point_result(state, obj_id, points / [width, height], labels)
+                    refined = self._point_result(state, obj_id, relative_points, labels)
                     if refined is not None and np.all(refined.mask[ys, xs] == labels):
                         return refined
                     if np.all(seed.mask[ys, xs] == labels):
@@ -72,8 +73,12 @@ class Sam31Backend(TorchBackend):
                     self._model.reset_state(state)
 
             if pos_points:
-                result = self._point_result(state, 1, points / [width, height], labels)
+                result = self._point_result(state, 1, relative_points, labels)
                 if result is not None:
+                    return result
+                result = self._retry_point_prompt(state, relative_points, labels)
+                if result is not None and np.all(result.mask[ys, xs] == labels):
+                    log.info("SAM 3.1 recovered a click mask after relaxing object presence gating")
                     return result
 
             log.info("SAM 3.1 returned no visual mask: box=%s positive_points=%d negative_points=%d",
@@ -86,8 +91,9 @@ class Sam31Backend(TorchBackend):
         x1, y1, x2, y2 = np.clip(box, 0, [width, height, width, height])
         if x2 <= x1 or y2 <= y1:
             raise ValueError("Box must have positive width and height within the image")
+        # Use SAM's visual query so the detector grounds the box without placeholder text.
         _, outputs = self._model.add_prompt(
-            state, frame_idx=0,
+            state, frame_idx=0, text_str="visual",
             boxes_xywh=[[x1 / width, y1 / height, (x2 - x1) / width, (y2 - y1) / height]],
             box_labels=[1],
         )
@@ -113,6 +119,18 @@ class Sam31Backend(TorchBackend):
             point_labels=self._torch.tensor(labels, dtype=self._torch.int32),
         )
         return self._results(outputs).get(obj_id)
+
+    def _retry_point_prompt(self, state, points, labels):
+        # Start with a fresh object. Meta's presence score can suppress every mask logit
+        # before postprocessing, even when a positive click identifies a visible object.
+        self._model.reset_state(state)
+        tracker = self._model.tracker.model
+        threshold = tracker.object_score_logit_threshold
+        try:
+            tracker.object_score_logit_threshold = float("-inf")
+            return self._point_result(state, 1, points, labels)
+        finally:
+            tracker.object_score_logit_threshold = threshold
 
     def interact_text(self, get_image, prompt):
         with self._lock, self._torch.inference_mode(), self._autocast():
