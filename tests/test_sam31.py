@@ -29,6 +29,7 @@ def backend():
     adapter._lock = threading.Lock()
     adapter._device = "cpu"
     adapter._model = Mock()
+    adapter._model.tracker.model.object_score_logit_threshold = 0.0
     return adapter
 
 
@@ -45,10 +46,53 @@ def test_click_prompts_preserve_labels_and_normalize_non_square_frame(backend):
         [[30, 15]], [[12, 6]], None,
     )
     args = backend._model.add_prompt.call_args.kwargs
+    backend._model.add_prompt.assert_called_once()
     assert args["obj_id"] == 1 and args["frame_idx"] == 0
     np.testing.assert_allclose(args["points"], [[0.5, 0.5], [0.2, 0.2]])
     np.testing.assert_array_equal(args["point_labels"], [1, 0])
     np.testing.assert_array_equal(result.mask, mask)
+
+
+@pytest.mark.parametrize("retry_respects_clicks", [True, False])
+def test_empty_point_prompt_retries_with_presence_gate_relaxed(backend, retry_respects_clicks):
+    model = backend._model
+    tracker = model.tracker.model
+    mask = np.zeros((30, 60), dtype=bool)
+    mask[10:22, 20:40] = True
+    mask[6, 12] = not retry_respects_clicks
+
+    def add_prompt(state, **kwargs):
+        if tracker.object_score_logit_threshold == 0.0:
+            model.reset_state.assert_not_called()
+            return _outputs()
+        model.reset_state.assert_called_once_with(state)
+        assert tracker.object_score_logit_threshold == float("-inf")
+        return _outputs((kwargs["obj_id"], mask, 0.8))
+
+    model.add_prompt.side_effect = add_prompt
+    result = backend.interact(
+        "frame-key", lambda: np.zeros((30, 60, 3), np.uint8),
+        [[30, 15]], [[12, 6]], None,
+    )
+
+    initial, retry = model.add_prompt.call_args_list
+    np.testing.assert_array_equal(initial.kwargs["points"], retry.kwargs["points"])
+    np.testing.assert_array_equal(initial.kwargs["point_labels"], retry.kwargs["point_labels"])
+    assert tracker.object_score_logit_threshold == 0.0
+    if retry_respects_clicks:
+        np.testing.assert_array_equal(result.mask, mask)
+    else:
+        assert not result.mask.any()
+
+
+def test_point_prompt_restores_presence_gate_when_retry_fails(backend):
+    tracker = backend._model.tracker.model
+    backend._model.add_prompt.side_effect = [_outputs(), RuntimeError("inference failed")]
+
+    with pytest.raises(RuntimeError, match="inference failed"):
+        backend.interact("frame-key", lambda: np.zeros((30, 60, 3), np.uint8), [[30, 15]], [], None)
+
+    assert tracker.object_score_logit_threshold == 0.0
 
 
 def test_box_uses_native_detector_and_clicks_refine_the_matching_object(backend):
@@ -68,6 +112,7 @@ def test_box_uses_native_detector_and_clicks_refine_the_matching_object(backend)
     )
     detect, refine = backend._model.add_prompt.call_args_list
     np.testing.assert_allclose(detect.kwargs["boxes_xywh"], [[0.15, 0.1, 0.7, 0.8]])
+    assert detect.kwargs["text_str"] == "visual"
     assert detect.kwargs["box_labels"] == [1] and "points" not in detect.kwargs
     assert detect.args[0] is refine.args[0]
     assert refine.kwargs["obj_id"] == 17 and "boxes_xywh" not in refine.kwargs
