@@ -352,6 +352,8 @@ For HTTPS use `./scripts/compose.sh --https sam2 ...` instead.
 
 GPU memory grows with objects and frames. 600 model input frames use roughly 7 GB CPU RAM before other overhead; queued runs also retain JPEGs on container disk. Split long ranges into segments starting at the previous segment's final frame. Temporal memory is lost at segment boundaries. Reduce ranges/objects on OOM. The optional memory cap excludes the CUDA context and is intended for rehearsing a smaller card, not guaranteeing capacity.
 
+For idle GPU memory, check `/healthz` once `propagation_busy` is false. `gpu.allocated_mib` measures live PyTorch allocations, `gpu.reserved_mib` measures the total held by the PyTorch allocator, and `gpu.peak_allocated_mib` records the high-water mark since the last propagation began. Compare the idle allocations before and after repeating the same run. SAM 3.1 logs the allocated and reserved values after it clears the run state and releases unused CUDA cache blocks.
+
 The SAM commit, model, and major image tags are pinned; the archive does not contain a complete service dependency lock or image digests. After a tested deployment:
 
 ```bash
