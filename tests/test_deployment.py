@@ -78,11 +78,16 @@ def test_select_sam31_at_deploy_time(deployment):
 
 
 @pytest.mark.parametrize('https', [False, True])
-def test_actual_cvat_configuration(deployment, https):
+@pytest.mark.parametrize('disk_usage_max', [None, '95'])
+def test_actual_cvat_configuration(deployment, https, disk_usage_max):
     checkout = os.environ.get('CVAT_CHECKOUT')
     if not checkout:
         pytest.skip('set CVAT_CHECKOUT to test actual CVAT v2.78.0 Compose files')
-    deployment[1]['CVAT_DIR'] = checkout
+    root, env = deployment
+    env['CVAT_DIR'] = checkout
+    if disk_usage_max is not None:
+        with (root / '.env').open('a') as env_file:
+            env_file.write(f'CVAT_HEALTH_DISK_USAGE_MAX={disk_usage_max}\n')
     config = render(deployment, 'cvat', https)
     services = config['services']
     assert config['name'] == 'cvat'
@@ -91,6 +96,7 @@ def test_actual_cvat_configuration(deployment, https):
     assert services['cvat_ui']['pull_policy'] == 'never'
     assert services['cvat_server']['image'] == 'cvat/server:v2.78.0'
     assert str(services['cvat_server']['environment']['CVAT_SERVERLESS']) == '1'
+    assert services['cvat_server']['environment']['CVAT_HEALTH_DISK_USAGE_MAX'] == (disk_usage_max or '90')
     assert services['cvat_server']['environment']['DJANGO_SETTINGS_MODULE'] == 'cvat_accounts.settings'
     accounts = next(v for v in services['cvat_server']['volumes']
                     if v['target'] == '/opt/cvat/cvat_accounts')
